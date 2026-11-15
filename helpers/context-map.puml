@@ -37,7 +37,7 @@ registration ..[#B36B00]> analytics : Published Language\nregistration activity
 broadcast ..[#B36B00]> recording : Published Language\nBroadcastEnded
 broadcast ..[#B36B00]> chat : Published Language\nBroadcastStarted / Ended
 broadcast ..[#B36B00]> analytics : Published Language\nbroadcast activity
-recording ..[#B36B00]> search : Published Language\nRecordingPublished / Updated
+recording ..[#B36B00]> search : Published Language\nRecordingPublished / Updated / Expired
 recording ..[#B36B00]> notification : Published Language\nrecording publication
 recording ..[#B36B00]> analytics : Published Language\nrecording activity
 chat ..[#B36B00]> analytics : Published Language\nChatMessagePosted (no body)
