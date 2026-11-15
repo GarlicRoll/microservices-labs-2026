@@ -1,0 +1,72 @@
+@startuml
+title Webinar Platform - Context Map (variant 2231)
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 14
+skinparam nodesep 65
+skinparam ranksep 80
+skinparam ArrowFontSize 12
+skinparam rectangle {
+  BackgroundColor #EDF4FC
+  BorderColor #355C7D
+  RoundCorner 12
+}
+
+rectangle "Identity\nAccounts / sessions / public keys" as identity
+rectangle "Webinar Management\nWebinar / Speaker" as webinar
+rectangle "Registration\nVoluntary interest" as registration
+rectangle "Broadcast\nLive session control" as broadcast
+rectangle "Recording\nMetadata / archived video" as recording
+rectangle "Chat\nMessages / room state" as chat
+rectangle "Recording Search\nDerived recording index" as search
+rectangle "Notification\nDelivery jobs / status" as notification
+rectangle "Analytics\nDerived metrics / reports" as analytics
+
+identity -[#355C7D]-> broadcast : OHS / Conformist\nJWKS key fetch (response flow)\naccount validation contract
+identity ..[#B36B00]> notification : Published Language\nAccountContactUpdated
+webinar ..[#B36B00]> registration : Published Language\nwebinar lifecycle
+webinar ..[#B36B00]> broadcast : Published Language\nschedule / cancellation
+webinar ..[#B36B00]> recording : Published Language\nwebinar / speaker metadata
+webinar ..[#B36B00]> chat : Published Language\nWebinarCancelled
+webinar ..[#B36B00]> notification : Published Language\nwebinar changes
+webinar ..[#B36B00]> analytics : Published Language\nwebinar lifecycle
+registration ..[#B36B00]> notification : Published Language\ninterest created / cancelled
+registration ..[#B36B00]> analytics : Published Language\nregistration activity
+broadcast ..[#B36B00]> recording : Published Language\nBroadcastEnded
+broadcast ..[#B36B00]> chat : Published Language\nBroadcastStarted / Ended
+broadcast ..[#B36B00]> analytics : Published Language\nbroadcast activity
+recording ..[#B36B00]> search : Published Language\nRecordingPublished / Updated
+recording ..[#B36B00]> notification : Published Language\nrecording publication
+recording ..[#B36B00]> analytics : Published Language\nrecording activity
+chat ..[#B36B00]> analytics : Published Language\nChatMessagePosted (no body)
+search -[#2A7B58]-> recording : OHS / Customer-Supplier\nHTTP snapshot request\nindex rebuild only
+
+note right of identity
+  Identity is upstream for token/key semantics.
+  All protected API contexts validate tokens locally.
+  Only the critical Broadcast relation is drawn.
+end note
+
+note right of registration
+  No Registration -> Broadcast dependency.
+  Account alone is sufficient for live access.
+end note
+
+note left of recording
+  MediaRecordingReady arrives from media infrastructure.
+  Infrastructure and broker are not bounded contexts.
+end note
+
+legend bottom left
+  Dotted amber: provider U -> consumer D, asynchronous event/data flow.
+  Solid green: caller -> provider, synchronous HTTP request.
+  Solid blue: Identity U -> Broadcast D, key response/data flow;
+  Broadcast initiates the HTTP JWKS fetch in the opposite direction.
+  Published Language: versioned shared event contract, no shared DB.
+  OHS: Open Host Service. Customer-Supplier: downstream rebuild needs
+  are supported by the upstream snapshot API.
+  Details / contracts / additional technical links: service-catalog.md.
+endlegend
+@enduml

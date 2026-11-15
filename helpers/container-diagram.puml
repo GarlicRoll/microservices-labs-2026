@@ -1,0 +1,108 @@
+@startuml
+!include <C4/C4_Container>
+LAYOUT_TOP_DOWN()
+title Webinar Platform - C4 Container (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam nodesep 50
+skinparam ranksep 65
+skinparam shadowing false
+
+Person(user, "Participant / organizer / speaker", "Account needed to join live; organizer role for management")
+System_Ext(delivery, "Notification provider", "Email / push delivery")
+
+System_Boundary(platform, "Webinar Platform") {
+  Container(web, "Web Client", "JavaScript / browser", "Catalog, search, live player and organizer UI")
+  Container(gateway, "API Gateway", "HTTPS reverse proxy", "Routing, rate limits and token checks; replicated")
+
+  Boundary(core, "Management and live control") {
+    Container(identity, "Identity", "HTTP API / JWT + JWKS", "Accounts, sessions and signing keys; replicated")
+    ContainerDb(identityDb, "Identity DB", "PostgreSQL + protected key store", "Accounts, credential verifiers and sessions")
+    Container(webinar, "Webinar Management", "HTTP API / event publisher", "Webinar and Speaker lifecycle; replicated")
+    ContainerDb(webinarDb, "Webinar DB", "PostgreSQL", "Webinar, Speaker and outbox")
+    Container(broadcast, "Broadcast", "HTTP API / event publisher", "Live control and mediaToken; replicated")
+    ContainerDb(broadcastDb, "Broadcast DB", "PostgreSQL", "Broadcast state, local schedule and outbox")
+  }
+
+  Boundary(archive, "Archive and discovery") {
+    Container(recording, "Recording", "HTTP API / event consumer", "Metadata, processing jobs and recording publication")
+    ContainerDb(recordingDb, "Recording DB", "PostgreSQL", "Recording, processing jobs and outbox")
+    Container(workers, "Recording Workers", "Video processing / event relay", "Same Recording owner; one final 720p version")
+    ContainerDb(objects, "Video Object Store", "S3-compatible storage", "Recording-owned video; expandable capacity, indefinite retention")
+    Container(search, "Recording Search", "HTTP API / indexer", "Independent search and index rebuild")
+    ContainerDb(searchDb, "Search Index", "OpenSearch", "Derived recording documents and versions")
+  }
+
+  Boundary(support, "Participation and supporting functions") {
+    Container(registration, "Registration", "HTTP API / event consumer-publisher", "Voluntary interest; not a live access gate")
+    ContainerDb(registrationDb, "Registration DB", "PostgreSQL", "Registration and webinar projection")
+    Container(chat, "Chat", "HTTP / WebSocket / pub-sub", "Messages, rooms and delivery fan-out")
+    ContainerDb(chatDb, "Chat DB", "PostgreSQL", "ChatMessage and room sequence")
+    Container(notification, "Notification", "HTTP API / delivery workers", "Notification jobs and retries")
+    ContainerDb(notificationDb, "Notification DB", "PostgreSQL", "Notification, attempts and contact projection")
+    Container(analytics, "Analytics", "HTTP API / event aggregation", "Reports and batched media telemetry")
+    ContainerDb(analyticsDb, "Analytics Store", "ClickHouse", "Analytics aggregates and event deduplication")
+  }
+
+  ContainerQueue(broker, "Event Broker", "Kafka / versioned contracts", "Independent delivery; retained events and DLQ; replicated")
+  Container(media, "Media Pipeline", "Live ingest / origin / source capture", "Live sessions and completed source recording; multiple origins")
+  Container(cdn, "Video CDN", "HTTPS media delivery / token validation", "Live and archive delivery; media traffic outside API RPS")
+}
+
+Rel(user, web, "Uses", "HTTPS")
+Rel(web, gateway, "Metadata, commands, join, search; 50 000 API RPS; chat upgrade", "HTTPS / JSON / WSS")
+Rel(web, media, "Speaker sends live input", "Authenticated media ingest")
+Rel(web, cdn, "Plays video; presents mediaToken for live", "HTTPS media, separate from API")
+
+Rel(gateway, identity, "Accounts / sessions / cached public key fetch", "HTTP")
+Rel(gateway, webinar, "Webinar and speaker operations", "HTTP")
+Rel(gateway, broadcast, "Control and join", "HTTP")
+Rel(gateway, recording, "Recording cards", "HTTP")
+Rel(gateway, search, "Recording search", "HTTP")
+Rel(gateway, registration, "Voluntary registrations", "HTTP")
+Rel(gateway, chat, "History and WSS routing", "HTTP / WSS")
+Rel(gateway, notification, "Notification history", "HTTP")
+Rel(gateway, analytics, "Organizer reports", "HTTP")
+Rel(broadcast, identity, "Fetch/cache public keys; local token verification", "HTTP / JWKS")
+Rel(broadcast, media, "Start / stop with idempotency key", "Internal HTTPS")
+Rel(search, recording, "Consistent snapshot + watermark; rebuild only", "Internal HTTP")
+
+Rel(identity, identityDb, "Owns / reads / writes", "SQL / key access")
+Rel(webinar, webinarDb, "Owns / reads / writes", "SQL")
+Rel(broadcast, broadcastDb, "Owns / reads / writes", "SQL")
+Rel(recording, recordingDb, "Owns / reads / writes", "SQL")
+Rel(workers, recordingDb, "Jobs, publication and outbox; same owner", "SQL")
+Rel(workers, objects, "Reads source; writes verified final 720p", "S3 API")
+Rel(recording, objects, "Checks object status / creates access references", "S3 API")
+Rel(search, searchDb, "Owns / indexes / queries", "HTTPS")
+Rel(registration, registrationDb, "Owns / reads / writes", "SQL")
+Rel(chat, chatDb, "Owns / reads / writes", "SQL")
+Rel(notification, notificationDb, "Owns / reads / writes", "SQL")
+Rel(analytics, analyticsDb, "Owns / aggregates / queries", "Native protocol / HTTP")
+
+Rel(webinar, broker, "Publishes webinar and speaker events", "Versioned events")
+Rel(identity, broker, "Publishes contact changes", "Versioned events")
+BiRel(broadcast, broker, "Consumes schedule; publishes live lifecycle", "Versioned events")
+BiRel(registration, broker, "Consumes webinar; publishes interest", "Versioned events")
+BiRel(recording, broker, "Consumes lifecycle/source; relays metadata changes", "Versioned events")
+Rel(workers, broker, "Relays recording publication outbox", "Versioned events")
+BiRel(chat, broker, "Consumes room lifecycle; publishes activity", "Versioned events")
+Rel(broker, search, "RecordingPublished / Updated", "Versioned events")
+Rel(broker, notification, "Contacts, interest, webinar and recording events", "Versioned events")
+Rel(broker, analytics, "Lifecycle, chat and media telemetry", "Versioned events")
+Rel(media, broker, "MediaRecordingReady after source completion", "Durable technical event")
+Rel(media, objects, "Uploads source to delegated temporary prefix", "S3 API")
+Rel(notification, delivery, "Sends with retry / deduplication", "HTTPS")
+Rel(cdn, objects, "Fetches published archive objects", "S3 / HTTPS")
+Rel(cdn, media, "Fetches live segments", "HTTPS")
+Rel(cdn, analytics, "Batched playback telemetry", "Internal HTTPS")
+Rel(media, analytics, "Batched live telemetry", "Internal HTTPS")
+Rel(analytics, broker, "Publishes accepted telemetry batches", "Versioned events")
+
+note right of broadcast
+  No Registration dependency for live access.
+  All protected APIs validate cached Identity keys;
+  only the critical Broadcast -> Identity link is drawn.
+end note
+footer Logical containers, not deployment instances. Core APIs, broker and stores require failure-domain redundancy.\nEvent arrows: transport direction; BiRel: publish + consume, not a shared transaction. Detailed routing: service-catalog.md.
+SHOW_LEGEND()
+@enduml

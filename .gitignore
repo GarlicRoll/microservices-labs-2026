@@ -1,0 +1,27 @@
+# Local agent skills and OpenSpec planning files
+/.agents/
+/openspec/
+
+# Editor and operating system files
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+
+# Temporary files and local diagram tooling
+*.tmp
+*.log
+*.bak
+*.jar
+/tmp/
+/.cache/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Keep documentation, PlantUML sources and SVG diagrams in Git.
