@@ -1,0 +1,24 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Quick Login / SSO (Keycloak) - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Quick Login / SSO (Keycloak)") {
+  Component(login, "OIDC authorization endpoint", "Keycloak", "Authorization code + PKCE")
+  Component(tokens, "Token and JWKS endpoint", "Keycloak", "Issue JWT / expose public keys")
+  Component(account, "Account and role management", "Keycloak", "Profile, sessions and admin roles")
+  Component(events, "Contact event adapter", "Keycloak Event Listener SPI", "Publish AccountContactUpdated")
+}
+ContainerDb(db, "keycloak_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Rel(login, tokens, "Exchange code")
+Rel(tokens, db, "Accounts and sessions")
+Rel(account, db, "Profiles and roles")
+Rel(events, db, "Read committed contact changes")
+Rel(events, broker, "Contact changes")
+Person(user, "Platform user", "Quick Login")
+Rel(user, login, "Signs in", "HTTPS")
+SHOW_LEGEND()
+@enduml

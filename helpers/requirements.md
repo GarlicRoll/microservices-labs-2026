@@ -8,6 +8,7 @@
 - [Каталог микросервисов](../docs/architecture/service-catalog.md).
 - [ADR-001: решение, альтернативы и последствия](../docs/architecture/ADR-001.md).
 - C4 Container, также включённая в ADR: [изображение SVG](container-diagram.svg), [PlantUML](container-diagram.puml).
+- C4 Component для каждого прикладного контейнера: [таблица схем в ADR](../docs/architecture/ADR-001.md#c4-component-по-контейнерам-приложений), [исходники](components/).
 - [Матрица покрытия требований](#4-матрица-покрытия), [команды рендеринга](#5-воспроизведение-диаграмм).
 
 ## 1. Требования
@@ -41,7 +42,7 @@
 - Поиск индексирует название, описание и спикеров записи, поддерживает фильтры по дате и спикеру. Распознавание речи и поиск внутри видео не входят в выбранную детализацию.
 - Спикеры и вебинары принадлежат одному контексту Webinar Management. Самостоятельный Speaker Service рассмотрен как вариант последующего выделения.
 - Сервисы имеют собственные данные; индекс поиска и аналитические представления — производные данные с допустимой, пока не заданной численно задержкой.
-- Предлагается HTTP API, брокер событий, объектное хранение видео и CDN. Конкретные продукты в каталоге — варианты реализации.
+- Приняты конкретные продукты для целевой схемы: Java 21 / Spring Boot 3, Kong, Keycloak, PostgreSQL, Apache Kafka, OpenSearch, ClickHouse, Ceph RGW, Redis и Amazon SES. Их назначение и размещение данных приведены в [каталоге](../docs/architecture/service-catalog.md#принятый-стек-и-размещение-данных).
 
 Для оценки ёмкости приняты средняя длительность 30 минут и прирост до 20 000 записей в сутки. Это расчётные допущения: их превышение требует пересмотра квот, срока хранения либо ёмкости. Число одновременных зрителей и эфиров, профиль API по операциям, численные SLO/RPO/RTO, правила доступа к архиву и допустимая задержка поиска определяются отдельно.
 
@@ -101,27 +102,24 @@ V_30d = g × 30 × V_object × k
 | R11 | [Подключение к эфиру: Broadcast](../docs/architecture/service-catalog.md#3-broadcast), [Аутентификация: Identity](../docs/architecture/service-catalog.md#9-identity), [Identity → Broadcast](../docs/architecture/context-map.svg) |
 | R12 | [Recording Search](../docs/architecture/service-catalog.md#8-recording-search), [Зависимости и восстановление индекса](../docs/architecture/service-catalog.md#8-recording-search), [Recording → Search](../docs/architecture/context-map.svg) |
 | R13 | Context Map: [PlantUML](context-map.puml), [SVG](../docs/architecture/context-map.svg), [описание легенды](../docs/architecture/ADR-001.md#context-map) |
-| R14 | [Каталог микросервисов](../docs/architecture/service-catalog.md): разделы 1–9, семь полей у каждого сервиса |
-| R15 | [ADR-001](../docs/architecture/ADR-001.md), [две альтернативы](../docs/architecture/ADR-001.md#2-рассмотренные-варианты), C4: [PlantUML](container-diagram.puml), [SVG](container-diagram.svg) |
+| R14 | [Каталог микросервисов](../docs/architecture/service-catalog.md): разделы 1–9, [размещение данных](../docs/architecture/service-catalog.md#принятый-стек-и-размещение-данных), [полный API](../docs/architecture/service-catalog.md#полный-контракт-api) |
+| R15 | [ADR-001](../docs/architecture/ADR-001.md), [две альтернативы](../docs/architecture/ADR-001.md#2-рассмотренные-варианты), C4 Container: [PlantUML](container-diagram.puml), [SVG](container-diagram.svg), [C4 Component](../docs/architecture/ADR-001.md#c4-component-по-контейнерам-приложений) |
 | R16 | Введение этого документа, [контекст ADR](../docs/architecture/ADR-001.md#1-контекст-проблемы) |
 
 ## 5. Воспроизведение диаграмм
 
-Используется **PlantUML 1.2026.0**, локальный Graphviz и Java 21. Исходники не отправляются во внешний сервис рендеринга. JAR доступен в [Maven Central](https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.0/plantuml-1.2026.0.jar); SHA-256: `b3da2f352a835615ecb63eb754930f8aab57363d5fe1a0660bf2a12827b6b553`.
+Для диаграмм используется **PlantUML 1.2026.0**, локальный Graphviz и Java 17 или новее (код проектируемых сервисов рассчитан на Java 21). Исходники не отправляются во внешний сервис рендеринга. JAR доступен в [Maven Central](https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.0/plantuml-1.2026.0.jar); SHA-256: `b3da2f352a835615ecb63eb754930f8aab57363d5fe1a0660bf2a12827b6b553`.
 
-Из корня репозитория, с установленной Java и Graphviz (или с полным путём к java), задать путь к скачанному JAR:
+Из корня репозитория с установленными Java и Graphviz скачать JAR, проверить его и запустить общий скрипт:
 
 ```bash
-PLANTUML_JAR=/path/to/plantuml-1.2026.0.jar
-java -jar "$PLANTUML_JAR" -version
-java -jar "$PLANTUML_JAR" -charset UTF-8 -checkonly helpers/context-map.puml
-java -Djava.awt.headless=true -DPLANTUML_LIMIT_SIZE=12000 -jar "$PLANTUML_JAR" -charset UTF-8 -tsvg -o ../docs/architecture helpers/context-map.puml
-java -jar "$PLANTUML_JAR" -charset UTF-8 -checkonly helpers/container-diagram.puml
-java -Djava.awt.headless=true -DPLANTUML_LIMIT_SIZE=16000 -jar "$PLANTUML_JAR" -charset UTF-8 -tsvg helpers/container-diagram.puml
+curl -fL -o /tmp/plantuml-1.2026.0.jar https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.0/plantuml-1.2026.0.jar
+sha256sum /tmp/plantuml-1.2026.0.jar
+PLANTUML_JAR=/tmp/plantuml-1.2026.0.jar scripts/render-diagrams.sh
 ```
 
-Флаг `-checkonly` проверяет синтаксис, `-tsvg` создаёт SVG рядом с исходником. Возможности командной строки описаны в [документации PlantUML](https://plantuml.com/command-line). Шрифт — DejaVu Sans; его наличие желательно для совпадения размеров подписей. Для просмотра больших диаграмм открывайте SVG отдельно с масштабированием.
+Вывод `sha256sum` должен совпасть с контрольной суммой выше. Скрипт сначала проверяет синтаксис всех `.puml`, затем обновляет `docs/architecture/context-map.svg`, `helpers/container-diagram.svg` и `docs/architecture/components/*.svg`. Исходники схем находятся в `helpers/*.puml` и `helpers/components/*.puml`: меняйте их, затем повторяйте команду. Возможности командной строки описаны в [документации PlantUML](https://plantuml.com/command-line). Шрифт — DejaVu Sans; его наличие желательно для совпадения размеров подписей. Для просмотра больших диаграмм открывайте SVG отдельно с масштабированием.
 
 C4 использует `!include <C4/C4_Container>` из стандартной библиотеки, встроенной в зафиксированный JAR PlantUML 1.2026.0. Удалённых include и скачивания C4 при рендеринге нет; версия библиотеки фиксируется вместе с контрольной суммой JAR. По [определению C4](https://c4model.com/diagrams/container) Container diagram показывает приложения, хранилища и связи, а не экземпляры deployment. На схеме указаны технологии и ответственность; инфраструктура медиадоставки также показана логическими контейнерами.
 
-При подготовке комплекта обе диаграммы прошли `-checkonly`, рендеринг в SVG и визуальную проверку локального PNG-превью; использован Graphviz 2.43.0. Проверки ссылок, матрицы покрытия, совпадения девяти сервисов и владельцев данных выполняются отдельно от проверки синтаксиса диаграмм. Это проверка документации, не работающего приложения.
+При обновлении комплекта все диаграммы прошли `-checkonly` и рендеринг в SVG с Java 17 и Graphviz 2.43.0. Проверка диаграмм не заменяет испытания работающей системы.

@@ -1,0 +1,23 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Broadcast - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Broadcast") {
+  Component(api, "Broadcast API", "Spring Boot REST", "Create, start, stop and join")
+  Component(domain, "Live session controller", "Java 21", "State transitions and mediaToken")
+  Component(events, "Schedule projection and relay", "Kafka consumer/producer", "Local webinar schedule and live events")
+}
+ContainerDb(db, "broadcast_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Container(extra, "Live Media Pipeline", "SRT / HLS origin", "Related dependency")
+Rel(api, domain, "Commands and join")
+Rel(domain, db, "Broadcast state and outbox")
+Rel(domain, extra, "Idempotent start / stop")
+Rel(broker, events, "Webinar lifecycle")
+Rel(events, db, "Projection and outbox")
+Rel(events, broker, "Started / Ended")
+SHOW_LEGEND()
+@enduml

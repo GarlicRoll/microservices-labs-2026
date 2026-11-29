@@ -1,0 +1,21 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Kong API Gateway - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Kong API Gateway") {
+  Component(router, "Route and upstream manager", "Kong", "/api/v1 to service upstreams")
+  Component(cors, "Request policy", "Kong OSS", "CORS and request limits")
+  Component(limit, "Rate limiter", "Kong / Redis", "Protect upstreams at peak")
+  Component(ws, "WebSocket proxy", "Kong", "Chat upgrade and routing")
+}
+Container(services, "Domain services", "Spring Boot", "External dependency")
+Container(chat, "Chat", "WebSocket", "External dependency")
+Rel(router, cors, "Apply route policy")
+Rel(router, limit, "Per-client limits")
+Rel(router, services, "REST calls")
+Rel(ws, chat, "WebSocket upgrade")
+SHOW_LEGEND()
+@enduml

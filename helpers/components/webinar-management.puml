@@ -1,0 +1,20 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Webinar Management - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Webinar Management") {
+  Component(api, "Webinar / Speaker API", "Spring Boot REST", "CRUD, publish and cancel")
+  Component(domain, "Webinar domain", "Java 21", "Schedule and speaker invariants")
+  Component(events, "Outbox relay", "Kafka producer", "Webinar and Speaker events")
+}
+ContainerDb(db, "webinar_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Rel(api, domain, "Commands and reads")
+Rel(domain, db, "Transactional state and outbox")
+Rel(events, db, "Reads committed outbox")
+Rel(events, broker, "Publishes versioned events")
+SHOW_LEGEND()
+@enduml

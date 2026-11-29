@@ -1,0 +1,27 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Web Client - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Web Client") {
+  Component(ui, "Webinar UI", "React / TypeScript", "Catalog, organizer tools and archive")
+  Component(auth, "Quick Login client", "OIDC / PKCE", "Redirect and token lifecycle")
+  Component(api, "API adapter", "Fetch / HTTPS", "Typed requests and cursor paging")
+  Component(chat, "Chat client", "WebSocket", "Live messages and gap recovery")
+  Component(player, "HLS player", "Browser MSE", "Live and recording playback")
+}
+Container(sso, "Quick Login / SSO", "Keycloak", "External dependency")
+Container(gateway, "Kong API Gateway", "HTTPS", "External dependency")
+Container(cdn, "Video CDN", "HLS", "External dependency")
+Rel(ui, auth, "Starts login")
+Rel(auth, sso, "Authorization code + PKCE")
+Rel(ui, api, "Calls API")
+Rel(api, gateway, "JSON requests")
+Rel(ui, chat, "Opens live chat")
+Rel(chat, gateway, "WSS")
+Rel(ui, player, "Starts playback")
+Rel(player, cdn, "HLS / HTTPS")
+SHOW_LEGEND()
+@enduml

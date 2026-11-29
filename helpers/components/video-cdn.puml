@@ -1,0 +1,24 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Video CDN - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Video CDN") {
+  Component(edge, "Edge cache", "CDN / HTTPS", "Serve HLS segments")
+  Component(auth, "Media token verifier", "JWT signature check", "Scope, expiry, audience")
+  Component(origin, "Origin selector", "CDN", "Live origin or archive object")
+  Component(purge, "Purge endpoint", "HTTPS API", "Evict expired media")
+}
+Container(media, "Live Media Pipeline", "HLS", "External dependency")
+Container(objects, "Ceph RGW", "S3 API", "External dependency")
+Container(recording, "Recording", "Spring Boot REST", "External dependency")
+Rel(edge, auth, "Authorize playback")
+Rel(edge, origin, "Cache miss")
+Rel(origin, media, "Fetch live segments")
+Rel(origin, objects, "Fetch archived media")
+Rel(recording, purge, "Expire archive objects")
+Rel(purge, edge, "Invalidate cache")
+SHOW_LEGEND()
+@enduml

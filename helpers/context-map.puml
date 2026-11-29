@@ -14,7 +14,7 @@ skinparam rectangle {
   RoundCorner 12
 }
 
-rectangle "Identity\nAccounts / sessions / public keys" as identity
+rectangle "Identity / Quick Login\nKeycloak SSO / accounts / public keys" as identity
 rectangle "Webinar Management\nWebinar / Speaker" as webinar
 rectangle "Registration\nVoluntary interest" as registration
 rectangle "Broadcast\nLive session control" as broadcast

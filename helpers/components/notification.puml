@@ -1,0 +1,23 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Notification - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Notification") {
+  Component(api, "Inbox and preference API", "Spring Boot REST", "Read, mark read, preferences")
+  Component(planner, "Notification planner", "Kafka consumer", "Create jobs from events")
+  Component(worker, "Email delivery worker", "SES API client", "Retry and delivery status")
+}
+ContainerDb(db, "notification_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Container(extra, "Amazon SES + SNS", "HTTPS email API / SNS events", "Related dependency")
+Rel(api, db, "Own inbox and preferences")
+Rel(broker, planner, "Contact / interest / webinar events")
+Rel(planner, db, "Jobs and dedup keys")
+Rel(worker, db, "Claim jobs and record attempts")
+Rel(worker, extra, "Send email / receive status")
+Rel(extra, worker, "Delivery / bounce status")
+SHOW_LEGEND()
+@enduml

@@ -1,0 +1,27 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Live Media Pipeline - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Live Media Pipeline") {
+  Component(control, "Session controller", "Java 21", "Idempotent start / stop")
+  Component(ingest, "Authenticated ingest", "SRT", "Speaker upload")
+  Component(package, "Live packager", "FFmpeg / HLS", "Segments for CDN origin")
+  Component(capture, "Source capture", "FFmpeg", "Save completed source")
+  Component(ready, "Completion publisher", "Kafka producer", "MediaRecordingReady")
+}
+Container(broadcast, "Broadcast", "Spring Boot REST", "External dependency")
+Container(cdn, "Video CDN", "HLS", "External dependency")
+Container(objects, "Ceph RGW", "S3 API", "External dependency")
+Container(broker, "Apache Kafka", "Kafka", "External dependency")
+Rel(broadcast, control, "Start / stop")
+Rel(ingest, package, "Live frames")
+Rel(package, cdn, "HLS origin")
+Rel(ingest, capture, "Source stream")
+Rel(capture, objects, "Temporary source upload")
+Rel(capture, ready, "Completion metadata")
+Rel(ready, broker, "MediaRecordingReady")
+SHOW_LEGEND()
+@enduml

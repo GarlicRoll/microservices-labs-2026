@@ -1,0 +1,30 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Recording Workers - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Recording Workers") {
+  Component(claim, "Job claimer", "Java 21", "Claim processing and deletion jobs")
+  Component(transcode, "Video transcoder", "FFmpeg", "H.264/AAC 720p/30 fps")
+  Component(verify, "Publication validator", "Java 21", "Verify final object before publication")
+  Component(cleanup, "Retention worker", "Java 21", "Expire media and purge CDN")
+  Component(relay, "Outbox relay", "Kafka producer", "Recording lifecycle events")
+}
+Container(db, "recording_db", "PostgreSQL", "External dependency")
+Container(objects, "Ceph RGW", "S3 API", "External dependency")
+Container(cdn, "Video CDN", "HTTPS", "External dependency")
+Container(broker, "Apache Kafka", "Kafka", "External dependency")
+Rel(claim, db, "Claim jobs")
+Rel(claim, transcode, "Process source")
+Rel(transcode, objects, "Read source / write final")
+Rel(transcode, verify, "Validate result")
+Rel(verify, db, "Publish status and outbox")
+Rel(cleanup, db, "Read expired jobs / update state")
+Rel(cleanup, objects, "Delete expired objects")
+Rel(cleanup, cdn, "Purge media")
+Rel(relay, db, "Read outbox")
+Rel(relay, broker, "Publish events")
+SHOW_LEGEND()
+@enduml

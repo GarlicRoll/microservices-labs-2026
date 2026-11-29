@@ -1,0 +1,25 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Chat - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Chat") {
+  Component(api, "Chat HTTP and WS API", "Spring Boot / WebSocket", "History, send, edit, delete")
+  Component(domain, "Room and message domain", "Java 21", "Sequence, rights, versions and tombstones")
+  Component(fanout, "Cross-node fan-out", "Redis pub/sub", "Broadcast message changes")
+  Component(events, "Room projection and relay", "Kafka consumer/producer", "Live lifecycle and activity")
+}
+ContainerDb(db, "chat_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Container(extra, "Redis", "Ephemeral pub/sub", "Related dependency")
+Rel(api, domain, "Commands and history")
+Rel(domain, db, "Messages, edits and outbox")
+Rel(domain, fanout, "Publish room changes")
+Rel(fanout, extra, "Redis pub/sub")
+Rel(broker, events, "Broadcast lifecycle")
+Rel(events, db, "Room projection / outbox")
+Rel(events, broker, "Message activity")
+SHOW_LEGEND()
+@enduml

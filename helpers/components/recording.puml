@@ -1,0 +1,27 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Recording - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Recording") {
+  Component(api, "Recording API", "Spring Boot REST", "Cards, playback and snapshot")
+  Component(domain, "Recording lifecycle", "Java 21", "Published / expired state and access")
+  Component(jobs, "Job coordinator", "Java 21", "Schedule processing and expiry jobs")
+  Component(events, "Event adapter and relay", "Kafka consumer/producer", "Broadcast / media input and recording events")
+}
+ContainerDb(db, "recording_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Container(extra, "Ceph RGW video store", "S3 API", "Related dependency")
+Container(workers, "Recording Workers", "FFmpeg / Java 21", "Separate scalable container, same data owner")
+Rel(api, domain, "Reads and commands")
+Rel(domain, db, "Recording rows and outbox")
+Rel(jobs, db, "Schedule jobs")
+Rel(workers, db, "Claim jobs and update state")
+Rel(workers, extra, "Read source / write final / delete")
+Rel(broker, events, "BroadcastEnded / MediaRecordingReady")
+Rel(events, db, "Create jobs / read outbox")
+Rel(events, broker, "Published / Updated / Expired")
+SHOW_LEGEND()
+@enduml

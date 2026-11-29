@@ -1,0 +1,25 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Recording Search - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Recording Search") {
+  Component(api, "Search API", "Spring Boot REST", "Query active recordings")
+  Component(indexer, "Recording event indexer", "Kafka consumer", "Versioned projection changes")
+  Component(rebuild, "Reindex coordinator", "Java 21", "Snapshot plus watermark recovery")
+}
+ContainerDb(db, "search_control_db", "PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Container(extra, "recordings_v1", "OpenSearch", "Related dependency")
+Rel(api, extra, "Search documents")
+Rel(broker, indexer, "Published / Updated / Expired")
+Rel(indexer, extra, "Apply document versions")
+Rel(indexer, db, "Consumer checkpoint")
+Rel(rebuild, db, "Reindex job state")
+Rel(rebuild, extra, "Swap rebuilt index")
+Container(recording, "Recording API", "Spring Boot REST", "Authoritative snapshot")
+Rel(rebuild, recording, "Snapshot and watermark")
+SHOW_LEGEND()
+@enduml

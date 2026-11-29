@@ -1,0 +1,21 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_LEFT_RIGHT()
+title Analytics - C4 Component (variant 2231)
+skinparam defaultFontName DejaVu Sans
+skinparam shadowing false
+
+Container_Boundary(target, "Analytics") {
+  Component(api, "Report and telemetry API", "Spring Boot REST", "Reports and trusted batches")
+  Component(ingest, "Event ingestion", "Kafka consumer", "Dedup and late events")
+  Component(agg, "Aggregation", "Java 21", "Webinar and recording metrics")
+}
+ContainerDb(db, "analytics_db", "ClickHouse", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+Rel(api, db, "Query materialized aggregates")
+Rel(api, broker, "Publish accepted telemetry")
+Rel(broker, ingest, "Lifecycle and chat events")
+Rel(ingest, db, "Deduplicated facts")
+Rel(agg, db, "Read facts / write aggregates")
+SHOW_LEGEND()
+@enduml
