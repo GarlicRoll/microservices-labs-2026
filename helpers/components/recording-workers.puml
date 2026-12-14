@@ -12,9 +12,9 @@ Container_Boundary(target, "Recording Workers") {
   Component(cleanup, "Retention worker", "Java 21", "Expire media and purge CDN")
   Component(relay, "Outbox relay", "Kafka producer", "Recording lifecycle events")
 }
-Container(db, "recording_db", "PostgreSQL", "External dependency")
-Container(objects, "Ceph RGW", "S3 API", "External dependency")
-Container(cdn, "Video CDN", "HTTPS", "External dependency")
+Container(db, "recording_db", "Yandex Managed PostgreSQL", "External dependency")
+Container(objects, "Ceph RGW on Yandex BareMetal", "S3 API", "External dependency")
+Container(cdn, "Yandex Cloud CDN", "HTTPS / IAM", "External dependency")
 Container(broker, "Apache Kafka", "Kafka", "External dependency")
 Rel(claim, db, "Claim jobs")
 Rel(claim, transcode, "Process source")

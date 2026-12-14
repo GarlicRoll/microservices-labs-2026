@@ -10,8 +10,8 @@ Container_Boundary(target, "Registration") {
   Component(domain, "Interest domain", "Java 21", "Unique user/webinar pair")
   Component(events, "Projection and relay", "Kafka consumer/producer", "Webinar projection and registration events")
 }
-ContainerDb(db, "registration_db", "PostgreSQL", "Owned data")
-ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+ContainerDb(db, "registration_db", "Yandex Managed PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Yandex Managed Kafka", "Versioned events")
 Rel(api, domain, "PUT / DELETE / GET")
 Rel(domain, db, "Registrations and outbox")
 Rel(events, db, "Projection and outbox")

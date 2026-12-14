@@ -12,9 +12,9 @@ Container_Boundary(target, "Web Client") {
   Component(chat, "Chat client", "WebSocket", "Live messages and gap recovery")
   Component(player, "HLS player", "Browser MSE", "Live and recording playback")
 }
-Container(sso, "Quick Login / SSO", "Keycloak", "External dependency")
+Container(sso, "Quick Login / Yandex ID SSO", "Keycloak / Yandex ID adapter", "Platform JWT after Yandex account login")
 Container(gateway, "Kong API Gateway", "HTTPS", "External dependency")
-Container(cdn, "Video CDN", "HLS", "External dependency")
+Container(cdn, "Yandex Cloud CDN", "HLS", "External dependency")
 Rel(ui, auth, "Starts login")
 Rel(auth, sso, "Authorization code + PKCE")
 Rel(ui, api, "Calls API")
@@ -23,5 +23,6 @@ Rel(ui, chat, "Opens live chat")
 Rel(chat, gateway, "WSS")
 Rel(ui, player, "Starts playback")
 Rel(player, cdn, "HLS / HTTPS")
+Rel(player, api, "Batched playback events; best effort")
 SHOW_LEGEND()
 @enduml

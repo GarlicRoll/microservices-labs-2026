@@ -8,7 +8,7 @@ skinparam shadowing false
 Container_Boundary(target, "Kong API Gateway") {
   Component(router, "Route and upstream manager", "Kong", "/api/v1 to service upstreams")
   Component(cors, "Request policy", "Kong OSS", "CORS and request limits")
-  Component(limit, "Rate limiter", "Kong / Redis", "Protect upstreams at peak")
+  Component(limit, "Rate limiter", "Kong OSS / local policy", "Per-instance quotas; fleet budget split between replicas")
   Component(ws, "WebSocket proxy", "Kong", "Chat upgrade and routing")
 }
 Container(services, "Domain services", "Spring Boot", "External dependency")

@@ -1,24 +1,24 @@
 @startuml
 !include <C4/C4_Component>
 LAYOUT_LEFT_RIGHT()
-title Video CDN - C4 Component (variant 2231)
+title Yandex Cloud CDN - C4 Component (variant 2231)
 skinparam defaultFontName DejaVu Sans
 skinparam shadowing false
 
-Container_Boundary(target, "Video CDN") {
-  Component(edge, "Edge cache", "CDN / HTTPS", "Serve HLS segments")
-  Component(auth, "Media token verifier", "JWT signature check", "Scope, expiry, audience")
-  Component(origin, "Origin selector", "CDN", "Live origin or archive object")
-  Component(purge, "Purge endpoint", "HTTPS API", "Evict expired media")
+Container_Boundary(target, "Yandex Cloud CDN - logical functions") {
+  Component(edge, "Edge cache", "Yandex Cloud CDN / HTTPS", "Serve HLS segments")
+  Component(auth, "Secure token validation", "Cloud CDN secure token", "Signed URL path and expiration")
+  Component(origin, "Origin group", "Cloud CDN resource", "Live origin or archive object")
+  Component(purge, "Cache purge", "Cloud CDN API / IAM", "Evict expired media")
 }
 Container(media, "Live Media Pipeline", "HLS", "External dependency")
-Container(objects, "Ceph RGW", "S3 API", "External dependency")
-Container(recording, "Recording", "Spring Boot REST", "External dependency")
+Container(objects, "Ceph RGW on Yandex BareMetal", "S3 API", "External dependency")
+Container(workers, "Recording Workers", "Java 21 / IAM", "Execute Recording retention jobs")
 Rel(edge, auth, "Authorize playback")
 Rel(edge, origin, "Cache miss")
 Rel(origin, media, "Fetch live segments")
 Rel(origin, objects, "Fetch archived media")
-Rel(recording, purge, "Expire archive objects")
+Rel(workers, purge, "Expire archive objects")
 Rel(purge, edge, "Invalidate cache")
 SHOW_LEGEND()
 @enduml

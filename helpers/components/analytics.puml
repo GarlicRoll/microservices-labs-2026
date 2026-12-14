@@ -10,12 +10,15 @@ Container_Boundary(target, "Analytics") {
   Component(ingest, "Event ingestion", "Kafka consumer", "Dedup and late events")
   Component(agg, "Aggregation", "Java 21", "Webinar and recording metrics")
 }
-ContainerDb(db, "analytics_db", "ClickHouse", "Owned data")
-ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+ContainerDb(db, "analytics_db", "Yandex Managed ClickHouse", "Owned data")
+ContainerDb(controlDb, "analytics_control_db", "Yandex Managed PostgreSQL", "Webinar owner and recording projections")
+ContainerQueue(broker, "Apache Kafka", "Yandex Managed Kafka", "Versioned events")
+Rel(api, controlDb, "Check report ownership; deny if projection missing")
 Rel(api, db, "Query materialized aggregates")
 Rel(api, broker, "Publish accepted telemetry")
-Rel(broker, ingest, "Lifecycle and chat events")
+Rel(broker, ingest, "Lifecycle, chat and telemetry events")
 Rel(ingest, db, "Deduplicated facts")
+Rel(ingest, controlDb, "Update owner and recording projections")
 Rel(agg, db, "Read facts / write aggregates")
 SHOW_LEGEND()
 @enduml

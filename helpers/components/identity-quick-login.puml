@@ -1,18 +1,23 @@
 @startuml
 !include <C4/C4_Component>
 LAYOUT_LEFT_RIGHT()
-title Quick Login / SSO (Keycloak) - C4 Component (variant 2231)
+title Quick Login / SSO (Yandex ID + Keycloak) - C4 Component (variant 2231)
 skinparam defaultFontName DejaVu Sans
 skinparam shadowing false
 
-Container_Boundary(target, "Quick Login / SSO (Keycloak)") {
+Container_Boundary(target, "Quick Login / SSO (Yandex ID + Keycloak)") {
   Component(login, "OIDC authorization endpoint", "Keycloak", "Authorization code + PKCE")
+  Component(yandexAdapter, "Yandex ID identity provider adapter", "Keycloak SPI / OAuth 2.0", "Exchange external code; link Yandex ID to platform user")
   Component(tokens, "Token and JWKS endpoint", "Keycloak", "Issue JWT / expose public keys")
   Component(account, "Account and role management", "Keycloak", "Profile, sessions and admin roles")
   Component(events, "Contact event adapter", "Keycloak Event Listener SPI", "Publish AccountContactUpdated")
 }
-ContainerDb(db, "keycloak_db", "PostgreSQL", "Owned data")
-ContainerQueue(broker, "Apache Kafka", "Kafka", "Versioned events")
+ContainerDb(db, "keycloak_db", "Yandex Managed PostgreSQL", "Owned data")
+ContainerQueue(broker, "Apache Kafka", "Yandex Managed Kafka", "Versioned events")
+System_Ext(yandexId, "Yandex ID", "oauth.yandex.ru / login.yandex.ru")
+Rel(login, yandexAdapter, "Delegate user authentication")
+Rel(yandexAdapter, yandexId, "Exchange code and read profile", "HTTPS / OAuth 2.0")
+Rel(yandexAdapter, db, "Link external ID; no Yandex passwords")
 Rel(login, tokens, "Exchange code")
 Rel(tokens, db, "Accounts and sessions")
 Rel(account, db, "Profiles and roles")
