@@ -111,7 +111,7 @@ V_30d = g × 30 × V_object × k
 
 Для диаграмм используется **PlantUML 1.2026.0**, локальный Graphviz и Java 17 или новее (код сервисов рассчитан на Java 21). Исходники не отправляются во внешний сервис рендеринга. JAR доступен в [Maven Central](https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.0/plantuml-1.2026.0.jar); SHA-256: `b3da2f352a835615ecb63eb754930f8aab57363d5fe1a0660bf2a12827b6b553`.
 
-Из корня репозитория с установленными Java и Graphviz скачать JAR, проверить его и запустить общий скрипт:
+Из каталога `lab1/` с установленными Java и Graphviz скачать JAR, проверить его и запустить общий скрипт:
 
 ```bash
 curl -fL -o /tmp/plantuml-1.2026.0.jar https://repo.maven.apache.org/maven2/net/sourceforge/plantuml/plantuml/1.2026.0/plantuml-1.2026.0.jar

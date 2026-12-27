@@ -1,0 +1,134 @@
+@startuml
+title Saga платного выпуска - прямые действия и компенсации
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam activityBackgroundColor #EDF4FC
+skinparam activityBorderColor #355C7D
+skinparam ArrowColor #355C7D
+
+start
+:Certificate TX: CreateRequest
+CREATED + параметры + deadline;
+:Validation: подготовить challenge
+Заявитель размещает DNS TXT;
+
+repeat
+  :Certificate TX: VALIDATING
+ValidateDomain с новым validationAttemptId в outbox;
+  :Validation: прочитать DNS
+TX: неизменяемый report + результат в outbox;
+  if (Текущий report положителен\nи ещё действителен?) then (да)
+    :Certificate TX: VALIDATED;
+  else (нет)
+    :Certificate TX: REVALIDATION_REQUIRED
+Старый успех не заменяет новую попытку;
+  endif
+repeat while (Нужна новая попытка\nи deadline ещё не истёк?) is (да) not (нет)
+
+if (Есть действующий report\nи deadline не истёк?) then (да)
+  :Certificate TX: PAYMENT_PENDING
+CapturePayment в outbox;
+else (нет)
+  :Certificate TX: CLOSING, outcome=UNPAID
+Ни Capture intent, ни списания нет;
+  :Certificate TX: CloseRequest
+CLOSED / UNPAID + RequestClosed;
+  stop
+endif
+
+:Payment TX: CAPTURE intent
+Вызвать провайдера с capture:requestId;
+while (Исход списания неизвестен?) is (да)
+  :Certificate TX: PAYMENT_RECONCILING
+Payment сверяет тот же capture;
+  if (Безопасное окно исчерпано\nили сверка невозможна?) then (да)
+    :MANUAL_REVIEW, blockedStep=CAPTURE
+Сохранить факты, ключ, владельца и журнал;
+    note right
+      Не финальный успех.
+      Возобновление после подтверждённого
+      результата владельца операции.
+    end note
+    detach
+  endif
+endwhile (нет)
+
+if (Установлен окончательный отказ\nбез списания?) then (да)
+  :Certificate TX: CLOSING, outcome=UNPAID;
+  :Certificate TX: CloseRequest
+CLOSED / UNPAID + RequestClosed;
+  stop
+else (PaymentCaptured)
+  :Payment TX: CAPTURED + outbox
+Certificate TX: PAID;
+endif
+
+if (Report действителен\nдо Issue intent?) then (да)
+  :Certificate TX: ISSUANCE_PENDING
+IssueCertificate в outbox;
+  :Issuer TX: ISSUE intent
+Проверить binding и validUntil перед первым вызовом;
+  note right
+    При истечении без начатого внешнего вызова:
+    окончательный отказ без заказа.
+    При возможном внешнем эффекте: сверка.
+  end note
+  :Issuer: запросить выпуск с issue:requestId
+если первый внешний вызов разрешён;
+  while (Исход выпуска неизвестен?) is (да)
+    :Certificate TX: ISSUANCE_RECONCILING
+Issuer сверяет тот же CA order;
+    if (Безопасное окно исчерпано\nили сверка невозможна?) then (да)
+      :MANUAL_REVIEW, blockedStep=ISSUE
+Без нового заказа и возврата;
+      detach
+    endif
+  endwhile (нет)
+  if (CertificateIssued подтверждён?) then (да)
+    :Issuer TX: ISSUED + outbox
+Certificate TX: ISSUED + certificateRef;
+    stop
+  else (окончательный CertificateRejected)
+    :Certificate TX: REFUND_PENDING
+Отказ УЦ либо отчёт истёк до внешнего вызова;
+  endif
+else (нет)
+  :Certificate TX: REFUND_PENDING
+Issue intent ещё нет, заказ исключён;
+endif
+
+:Certificate TX: RefundPayment в outbox
+Исходные paymentId, amount, currency;
+:Payment TX: REFUND intent
+Полный возврат с refund:paymentId:full;
+while (Возврат неизвестен\nили временно не выполнен?) is (да)
+  :Certificate TX: REFUND_RECONCILING
+Payment сверяет / безопасно повторяет тот же refund;
+  if (Безопасное окно исчерпано\nили отказ неретраимый?) then (да)
+    :MANUAL_REVIEW, blockedStep=REFUND
+Без отметки о выполненном возврате;
+    detach
+  endif
+endwhile (нет)
+
+if (Полный PaymentRefunded подтверждён?) then (да)
+  :Payment TX: REFUNDED + outbox
+Certificate TX: CLOSING, outcome=REFUNDED;
+  :Certificate TX: CloseRequest
+CLOSED / REFUNDED + RequestClosed;
+  stop
+else (неретраимый отказ)
+  :MANUAL_REVIEW, blockedStep=REFUND
+Компенсация остаётся незавершённой;
+  detach
+endif
+
+legend bottom left
+  TX: локальная транзакция БД владельца, без общей транзакции с провайдером.
+  Сообщения доставляются через outbox / Kafka / inbox с возможными дублями.
+  F01: отказ УЦ; F02: другая проверка DNS; F03: неизвестное списание;
+  F04: неизвестный выпуск; F05: неизвестный возврат; F06: восстановление стадии.
+  MANUAL_REVIEW не имеет финального узла: это незавершённое исключение.
+endlegend
+@enduml

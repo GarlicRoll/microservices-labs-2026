@@ -1,0 +1,102 @@
+@startuml
+title Заявка / Saga выпуска сертификата - State Machine
+top to bottom direction
+hide empty description
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 14
+skinparam ArrowFontSize 12
+skinparam shadowing false
+skinparam nodesep 65
+skinparam ranksep 80
+skinparam state {
+  BackgroundColor #EDF4FC
+  BorderColor #355C7D
+}
+
+state CREATED
+state VALIDATING
+state REVALIDATION_REQUIRED
+state VALIDATED
+state PAYMENT_PENDING
+state PAYMENT_RECONCILING #FFF2CC
+state PAID
+state ISSUANCE_PENDING
+state ISSUANCE_RECONCILING #FFF2CC
+state REFUND_PENDING
+state REFUND_RECONCILING #FFF2CC
+state CLOSING
+state ISSUED #DFF0D8
+state CLOSED #DFF0D8
+state MANUAL_REVIEW #FADBD8
+
+[*] --> CREATED : CreateRequest / TX: заявка + Saga
+CREATED --> VALIDATING : StartValidation\n[challenge готов, до deadline]\n/ TX: новая попытка + ValidateDomain
+VALIDATING --> VALIDATED : DomainValidated\n[текущая попытка, binding, fresh]
+VALIDATING --> REVALIDATION_REQUIRED : DomainValidationFailed\n[текущая попытка]
+REVALIDATION_REQUIRED --> VALIDATING : StartValidation\n[новая попытка, нет оплаты, до deadline]
+VALIDATED --> REVALIDATION_REQUIRED : ValidationExpired\n[нет Capture intent]
+CREATED --> CLOSING : ProcessDeadline\n[нет финансового intent] / UNPAID
+VALIDATING --> CLOSING : ProcessDeadline\n[нет финансового intent] / UNPAID
+REVALIDATION_REQUIRED --> CLOSING : ProcessDeadline\n[нет финансового intent] / UNPAID
+VALIDATED --> CLOSING : ProcessDeadline\n[нет финансового intent] / UNPAID
+
+VALIDATED --> PAYMENT_PENDING : DispatchCapture [fresh]\n/ TX: CapturePayment в outbox
+PAYMENT_PENDING --> PAYMENT_RECONCILING : PaymentOutcomeUnknown\nили WaitTimeout / ProcessDeadline
+PAYMENT_PENDING --> PAID : PaymentCaptured\n[тот же платёж / сумма / валюта]
+PAYMENT_RECONCILING --> PAID : PaymentCaptured\n[подтверждённый итог той же операции]
+PAYMENT_PENDING --> CLOSING : PaymentDeclined\n[окончательно без списания] / UNPAID
+PAYMENT_RECONCILING --> CLOSING : PaymentDeclined\n[окончательно без списания] / UNPAID
+PAYMENT_RECONCILING --> MANUAL_REVIEW : ProcessDeadline / UnsafeRetry\n[blockedStep=CAPTURE]
+
+PAID --> ISSUANCE_PENDING : DispatchIssue [fresh]\n/ TX: IssueCertificate в outbox
+PAID --> REFUND_PENDING : ValidationExpired\n[Issue intent ещё нет, заказ исключён]
+ISSUANCE_PENDING --> ISSUANCE_RECONCILING : IssuanceOutcomeUnknown\nили WaitTimeout / ProcessDeadline
+ISSUANCE_PENDING --> ISSUED : CertificateIssued\n[тот же CSR, оплата есть, refund не запущен]
+ISSUANCE_RECONCILING --> ISSUED : CertificateIssued\n[подтверждённый итог того же заказа]
+ISSUANCE_PENDING --> REFUND_PENDING : CertificateRejected\n[final, последующий выпуск исключён]
+ISSUANCE_RECONCILING --> REFUND_PENDING : CertificateRejected\n[final, последующий выпуск исключён]
+ISSUANCE_RECONCILING --> MANUAL_REVIEW : ProcessDeadline / UnsafeRetry\n[blockedStep=ISSUE]
+
+REFUND_PENDING --> REFUND_PENDING : DispatchRefund\n/ TX: RefundPayment с прежним refund key
+REFUND_PENDING --> REFUND_RECONCILING : RefundOutcomeUnknown / WaitTimeout\nили retryable RefundFailed / ProcessDeadline
+REFUND_PENDING --> CLOSING : PaymentRefunded\n[полная исходная сумма] / REFUNDED
+REFUND_RECONCILING --> CLOSING : PaymentRefunded\n[полная исходная сумма] / REFUNDED
+REFUND_RECONCILING --> MANUAL_REVIEW : ProcessDeadline / UnsafeRetry\n[blockedStep=REFUND]
+REFUND_PENDING --> MANUAL_REVIEW : NonRetryableRefundFailure\n[blockedStep=REFUND]
+REFUND_RECONCILING --> MANUAL_REVIEW : NonRetryableRefundFailure\n[blockedStep=REFUND]
+
+CLOSING --> CLOSED : CloseRequest\n[guard outcome установлен] / TX: RequestClosed
+CLOSED --> [*]
+ISSUED --> [*]
+CLOSED --> CLOSED : Дубль результата / прежний итог
+ISSUED --> ISSUED : Дубль результата / прежний итог
+
+MANUAL_REVIEW --> PAID : PaymentCaptured [blockedStep=CAPTURE]
+MANUAL_REVIEW --> CLOSING : PaymentDeclined [CAPTURE, UNPAID]\nили PaymentRefunded [REFUND, REFUNDED]
+MANUAL_REVIEW --> ISSUED : CertificateIssued [blockedStep=ISSUE]
+MANUAL_REVIEW --> REFUND_PENDING : CertificateRejected [ISSUE, final]\nили RecoveryApproved [REFUND, safe retry]
+
+note right of MANUAL_REVIEW
+  Незавершённое исключение с ответственным,
+  исходным ключом и подтверждениями владельца.
+  Ручная смена финансового факта в Certificate запрещена.
+  Возврат не начинается при неизвестном исходе выпуска.
+end note
+
+note left of ISSUANCE_PENDING
+  Issue intent в outbox уже считается потенциально исполняемым.
+  Истечение report после этой точки требует результата Issuer.
+  Issuer проверяет validUntil перед первым внешним вызовом;
+  при возможном созданном заказе сначала выполняет сверку.
+end note
+
+legend bottom left
+  Состояния принадлежат Certificate; финансовые/CA-факты приходят от владельцев.
+  Каждая стрелка: локальный коммит состояния + inbox + outbox / таймер.
+  CLOSED / UNPAID: списание и неразрешённый capture исключены.
+  CLOSED / REFUNDED: полный возврат подтверждён, выпуск исключён.
+  MANUAL_REVIEW не терминален; его исход определяется подтверждённой сверкой.
+  Старый eventId, попытка или таймер версии: no-op / аудит в любой стадии.
+  Детальные guards и recovery: consistency.md, раздел 7.
+endlegend
+@enduml

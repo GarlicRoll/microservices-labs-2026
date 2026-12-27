@@ -1,0 +1,150 @@
+@startuml
+title Платный выпуск сертификата - взаимодействия и отказы
+autonumber
+hide footbox
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 13
+skinparam sequenceMessageAlign center
+skinparam maxMessageSize 260
+skinparam ParticipantPadding 20
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Заявитель" as Client
+participant "Certificate\nОркестратор" as Certificate
+queue "Kafka\nКоманды / результаты" as Bus
+participant Validation
+participant Payment
+participant Issuer
+participant "Платёжный\nпровайдер" as Provider
+participant "Удостоверяющий\nцентр" as CA
+
+Client -> Certificate : POST /certificate-requests\nIdempotency-Key; domain, CSR, product, paymentMethodRef
+Certificate -> Certificate : TX: заявка + CREATED + ключ API + deadline
+Certificate --> Client : 202: requestId, sagaId, CREATED
+Client -> Certificate : POST .../challenge
+Certificate -> Validation : PUT /internal/challenges/{requestId}\ndomain, csrHash, challengeVersion
+Validation -> Validation : TX: сохранить / прочитать существующий challenge
+Validation --> Certificate : DNS TXT challenge
+Certificate --> Client : Параметры TXT и срок
+note over Client, Validation
+  Заявитель размещает TXT. Сервисы не изменяют DNS за него.
+  Приватный ключ остаётся у заявителя.
+end note
+Client -> Certificate : POST .../validation-attempts\nновая бизнес-попытка val-A
+Certificate -> Certificate : TX: VALIDATING + val-A + ValidateDomain в outbox
+Certificate -> Bus : ValidateDomain(val-A)
+Bus -> Validation : ValidateDomain(val-A)
+Validation -> Validation : Проверить DNS; TX: неизменяемый report + outbox
+Validation -> Bus : DomainValidated(val-A, checkedAt, validUntil, binding)
+Bus -> Certificate : DomainValidated(val-A)
+Certificate -> Certificate : TX: проверить попытку и binding; VALIDATED
+
+alt F02: отчёт val-A истёк до Capture intent
+  Certificate -> Certificate : TX: REVALIDATION_REQUIRED
+  Client -> Certificate : Новая попытка val-B после изменения DNS
+  Certificate -> Certificate : TX: VALIDATING + ValidateDomain(val-B)
+  Certificate -> Bus : ValidateDomain(val-B)
+  Bus -> Validation : ValidateDomain(val-B)
+  Validation -> Validation : Новое чтение DNS; TX: отрицательный report + outbox
+  Validation -> Bus : DomainValidationFailed(val-B)
+  Bus -> Certificate : DomainValidationFailed(val-B)
+  Certificate -> Certificate : TX: REVALIDATION_REQUIRED\nпоздний успех val-A не разрешает Capture
+  note over Certificate, Validation
+    До deadline допустима новая попытка val-C.
+    Повтор транспорта val-A возвращает старый report, а не новый DNS-факт.
+  end note
+  Certificate -> Certificate : Deadline без оплаты: CLOSING\nCloseRequest -> CLOSED / UNPAID
+  Certificate --> Client : Заявка закрыта без списания
+else Отчёт текущей попытки действителен
+  Certificate -> Certificate : TX: PAYMENT_PENDING + CapturePayment в outbox
+  Certificate -> Bus : CapturePayment(paymentId, amount, currency)\ncapture:{requestId}
+  Bus -> Payment : CapturePayment
+  Payment -> Payment : TX: inbox + CAPTURE intent с постоянным ключом
+  Payment -> Provider : Списать с capture key
+  Provider -> Provider : Списание выполнено
+  alt F03: ответ списания потерян
+    Provider -x Payment : Ответ не доставлен
+    Payment -> Payment : TX: UNKNOWN + outbox
+    Payment -> Bus : PaymentOutcomeUnknown
+    Bus -> Certificate : PaymentOutcomeUnknown
+    Certificate -> Certificate : TX: PAYMENT_RECONCILING
+    Payment -> Provider : Сверить тот же capture key / reference
+    Provider --> Payment : Подтверждённое CAPTURED
+  else Ответ получен
+    Provider --> Payment : CAPTURED, providerOperationId
+  end
+  Payment -> Payment : TX: CAPTURED + PaymentCaptured в outbox
+  Payment -> Bus : PaymentCaptured\nновые eventId / aggregateVersion
+  Bus -> Certificate : PaymentCaptured(paymentId, amount, currency)
+  Certificate -> Certificate : TX: PAID
+  note over Certificate, Issuer
+    До Issue intent свежесть проверяется снова. Если срок истёк,
+    а заказа точно нет, применяется RefundPayment -> CloseRequest.
+    После Issue intent истечение отчёта требует результата Issuer.
+  end note
+  Certificate -> Certificate : TX: [fresh report] ISSUANCE_PENDING\nIssueCertificate в outbox
+  Certificate -> Bus : IssueCertificate(issuanceId, paymentId, CSR, report)\nissue:{requestId}
+  Bus -> Issuer : IssueCertificate
+  Issuer -> Issuer : TX: ISSUE intent\nпроверить binding и validUntil до первого вызова
+  Issuer -> CA : Выпустить по устойчивому client reference
+
+  alt F04: сертификат выпущен, ответ потерян
+    CA -> CA : Выпустить сертификат
+    CA -x Issuer : Ответ не доставлен
+    Issuer -> Issuer : TX: UNKNOWN + outbox
+    Issuer -> Bus : IssuanceOutcomeUnknown
+    Bus -> Certificate : IssuanceOutcomeUnknown
+    Certificate -> Certificate : TX: ISSUANCE_RECONCILING\nбез возврата и нового заказа
+    Issuer -> CA : Сверить тот же CA order / client reference
+    CA --> Issuer : ISSUED, certificateRef
+    Issuer -> Issuer : TX: ISSUED + outbox
+    Issuer -> Bus : CertificateIssued
+    Bus -> Certificate : CertificateIssued(issuanceId, certificateRef)
+    Certificate -> Certificate : TX: ISSUED
+    Certificate --> Client : Сертификат доступен
+  else F01: окончательный отказ без последующего выпуска
+    CA --> Issuer : REJECTED, final=true, reason
+    Issuer -> Issuer : TX: REJECTED + CertificateRejected в outbox
+    Issuer -> Bus : CertificateRejected
+    Bus -> Certificate : CertificateRejected(issuanceId, final=true)
+    Certificate -> Certificate : TX: REFUND_PENDING + RefundPayment в outbox
+    Certificate -> Bus : RefundPayment(originalPaymentId, amount, currency)\nrefund:{paymentId}:full
+    Bus -> Payment : RefundPayment
+    Payment -> Payment : TX: inbox + REFUND intent\nпроверить Capture и исходную сумму
+    Payment -> Provider : Полный возврат с прежним refund key
+    Provider -> Provider : Возврат выполнен
+    alt F05: ответ возврата / локальная фиксация потеряны
+      Provider -x Payment : Ответ не доставлен
+      Payment -> Payment : TX: UNKNOWN + outbox
+      Payment -> Bus : RefundOutcomeUnknown
+      Bus -> Certificate : RefundOutcomeUnknown
+      Certificate -> Certificate : TX: REFUND_RECONCILING\nещё не CLOSED
+      Payment -> Provider : Сверить тот же refund key / reference
+      Provider --> Payment : Подтверждённое REFUNDED
+    else Ответ получен
+      Provider --> Payment : REFUNDED, refundReference
+    end
+    Payment -> Payment : TX: REFUNDED + PaymentRefunded в outbox
+    Payment -> Bus : PaymentRefunded(originalPaymentId, amount, currency)
+    Bus -> Certificate : PaymentRefunded
+    Certificate -> Certificate : TX: CLOSING с outcome=REFUNDED\nTX: CloseRequest -> CLOSED + RequestClosed
+    Certificate --> Client : Заявка закрыта, оплата возвращена
+  else Выпуск успешен без потери ответа
+    CA --> Issuer : ISSUED, certificateRef
+    Issuer -> Issuer : TX: ISSUED + CertificateIssued в outbox
+    Issuer -> Bus : CertificateIssued
+    Bus -> Certificate : CertificateIssued
+    Certificate -> Certificate : TX: ISSUED
+    Certificate --> Client : Сертификат доступен
+  end
+end
+
+note over Certificate, CA
+  F06: рестарт восстанавливает сохранённую стадию, outbox и таймеры.
+  Дубли событий не создают повторных Capture / Issue / Refund.
+  Неустановленный внешний исход после безопасного окна -> MANUAL_REVIEW.
+  MANUAL_REVIEW не терминальный успех; CLOSED требует guard финансового outcome.
+  Подтверждённый PaymentDeclined без списания -> CLOSING -> CLOSED / UNPAID.
+end note
+@enduml
