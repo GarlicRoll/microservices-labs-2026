@@ -29,7 +29,7 @@ state ISSUED #DFF0D8
 state CLOSED #DFF0D8
 state MANUAL_REVIEW #FADBD8
 
-[*] --> CREATED : CreateRequest / TX: заявка + Saga
+[*] --> CREATED : CreateRequest [quote принят атомарно]\n/ TX: snapshot цены + заявка + Saga
 CREATED --> VALIDATING : StartValidation\n[challenge готов, до deadline]\n/ TX: новая попытка + ValidateDomain
 VALIDATING --> VALIDATED : DomainValidated\n[текущая попытка, binding, fresh]
 VALIDATING --> REVALIDATION_REQUIRED : DomainValidationFailed\n[текущая попытка]
@@ -75,6 +75,16 @@ MANUAL_REVIEW --> PAID : PaymentCaptured [blockedStep=CAPTURE]
 MANUAL_REVIEW --> CLOSING : PaymentDeclined [CAPTURE, UNPAID]\nили PaymentRefunded [REFUND, REFUNDED]
 MANUAL_REVIEW --> ISSUED : CertificateIssued [blockedStep=ISSUE]
 MANUAL_REVIEW --> REFUND_PENDING : CertificateRejected [ISSUE, final]\nили RecoveryApproved [REFUND, safe retry]
+
+note left of CREATED
+  До Saga: quote с версией, суммой/валютой и сроком.
+  Принятие сериализуется с изменением тарифа.
+  PRICE_CHANGED / QUOTE_EXPIRED: отказ до CREATED,
+  без заявки, оплаты и выпуска; нужен новый quote и согласие.
+  Replay ключа возвращает прежний ответ до проверки quote.
+  Принятая цена неизменна; истечение quote после принятия
+  не создаёт перехода и не запускает возврат.
+end note
 
 note right of MANUAL_REVIEW
   Незавершённое исключение с ответственным,

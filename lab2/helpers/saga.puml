@@ -8,8 +8,33 @@ skinparam activityBorderColor #355C7D
 skinparam ArrowColor #355C7D
 
 start
-:Certificate TX: CreateRequest
-CREATED + параметры + deadline;
+:Certificate: POST /certificate-quotes
+quoteId, priceVersion, amount/currency, quoteValidUntil;
+:Заявитель подтверждает предложение
+POST /certificate-requests + Idempotency-Key;
+if (Ответ этого ключа уже сохранён?) then (да)
+  :Вернуть прежний ответ до проверки тарифа и срока
+Иной payload: 409 IDEMPOTENCY_CONFLICT;
+  stop
+endif
+:Certificate TX: блокировать тариф, затем quote
+Проверить владельца, продукт, версию, сумму и срок;
+if (Quote действителен, не принят\nи соответствует текущему тарифу?) then (да)
+  :Certificate TX: принять quote + CreateRequest
+CREATED + неизменяемая цена + deadline + ответ 202;
+else (нет)
+  :Сохранить отказ 409: PRICE_CHANGED / QUOTE_EXPIRED
+либо QUOTE_MISMATCH / QUOTE_ALREADY_ACCEPTED
+Без заявки, Saga, Capture и Issue;
+  :Новое предложение требует нового явного согласия
+и нового ключа; можно отказаться от покупки;
+  stop
+endif
+note right
+  F07: тариф и принятие сериализуются одной блокировкой.
+  После принятия цена неизменна для Capture и Refund.
+  Истечение принятого quote не прерывает Saga.
+end note
 :Validation: подготовить challenge
 Заявитель размещает DNS TXT;
 
@@ -129,6 +154,7 @@ legend bottom left
   Сообщения доставляются через outbox / Kafka / inbox с возможными дублями.
   F01: отказ УЦ; F02: другая проверка DNS; F03: неизвестное списание;
   F04: неизвестный выпуск; F05: неизвестный возврат; F06: восстановление стадии.
+  F07: согласование цены до CreateRequest; после принятия цена заморожена.
   MANUAL_REVIEW не имеет финального узла: это незавершённое исключение.
 endlegend
 @enduml

@@ -1,15 +1,14 @@
 @startuml
-title Платный выпуск сертификата - взаимодействия и отказы
+title Платный выпуск сертификата — цена, взаимодействия и все отказные ветки
 autonumber
 hide footbox
 skinparam defaultFontName DejaVu Sans
 skinparam defaultFontSize 13
 skinparam sequenceMessageAlign center
-skinparam maxMessageSize 260
+skinparam maxMessageSize 300
 skinparam ParticipantPadding 20
 skinparam responseMessageBelowArrow true
 skinparam shadowing false
-
 actor "Заявитель" as Client
 participant "Certificate\nОркестратор" as Certificate
 queue "Kafka\nКоманды / результаты" as Bus
@@ -18,133 +17,336 @@ participant Payment
 participant Issuer
 participant "Платёжный\nпровайдер" as Provider
 participant "Удостоверяющий\nцентр" as CA
+actor "Оператор" as Operator
 
-Client -> Certificate : POST /certificate-requests\nIdempotency-Key; domain, CSR, product, paymentMethodRef
-Certificate -> Certificate : TX: заявка + CREATED + ключ API + deadline
-Certificate --> Client : 202: requestId, sagaId, CREATED
-Client -> Certificate : POST .../challenge
-Certificate -> Validation : PUT /internal/challenges/{requestId}\ndomain, csrHash, challengeVersion
-Validation -> Validation : TX: сохранить / прочитать существующий challenge
-Validation --> Certificate : DNS TXT challenge
-Certificate --> Client : Параметры TXT и срок
-note over Client, Validation
-  Заявитель размещает TXT. Сервисы не изменяют DNS за него.
-  Приватный ключ остаётся у заявителя.
+' Локальные процедуры разворачиваются в сообщения, а не в ref-ссылки.
+!procedure $captureStart()
+Certificate -> Certificate : TX: [fresh report] PAYMENT_PENDING\nCapturePayment в outbox, цена из acceptedPrice
+Certificate -> Bus : CapturePayment(paymentId, 150000, RUB)\ncapture:{requestId}
+Bus -> Payment : CapturePayment
+Payment -> Payment : TX: inbox + CAPTURE intent\nне читать текущий тариф
+Payment -> Provider : Capture(150000 RUB, capture key)
+!endprocedure
+!procedure $paid()
+Payment -> Payment : TX: CAPTURED + PaymentCaptured в outbox
+Payment -> Bus : PaymentCaptured(paymentId, 150000, RUB)
+Bus -> Certificate : PaymentCaptured, новый eventId / aggregateVersion
+Certificate -> Certificate : TX: проверить сумму/валюту; PAID
+!endprocedure
+!procedure $issueStart()
+Certificate -> Certificate : TX: [fresh report] ISSUANCE_PENDING\nIssueCertificate в outbox
+Certificate -> Bus : IssueCertificate(issuanceId, paymentId, CSR, report)\nissue:{requestId}
+Bus -> Issuer : IssueCertificate
+Issuer -> Issuer : TX: inbox + ISSUE intent\nпроверить binding и validUntil до первого вызова
+Issuer -> CA : Выпустить по устойчивому client reference
+!endprocedure
+!procedure $issued()
+Issuer -> Issuer : TX: ISSUED + CertificateIssued в outbox
+Issuer -> Bus : CertificateIssued(issuanceId, certificateRef)
+Bus -> Certificate : CertificateIssued
+Certificate -> Certificate : TX: ISSUED, certificateRef
+Certificate --> Client : Сертификат доступен
+!endprocedure
+!procedure $rejected()
+Issuer -> Issuer : TX: REJECTED + CertificateRejected в outbox
+Issuer -> Bus : CertificateRejected(final=true, последующий выпуск исключён)
+Bus -> Certificate : CertificateRejected
+!endprocedure
+!procedure $refundStart()
+Certificate -> Certificate : TX: REFUND_PENDING + RefundPayment в outbox\nвыпуск окончательно исключён
+Certificate -> Bus : RefundPayment(originalPaymentId, 150000, RUB)\nrefund:{paymentId}:full
+Bus -> Payment : RefundPayment
+Payment -> Payment : TX: inbox + REFUND intent\nпроверить исходный Capture и сумму/валюту
+Payment -> Provider : Refund(originalCapture, 150000 RUB, refund key)
+!endprocedure
+!procedure $refunded()
+Payment -> Payment : TX: REFUNDED + PaymentRefunded в outbox
+Payment -> Bus : PaymentRefunded(originalPaymentId, 150000, RUB)
+Bus -> Certificate : PaymentRefunded
+Certificate -> Certificate : TX: CLOSING, outcome=REFUNDED\nTX: CloseRequest → CLOSED + RequestClosed в outbox
+Certificate -> Bus : RequestClosed(REFUNDED)
+Certificate --> Client : Заявка закрыта, исходная сумма возвращена
+!endprocedure
+!procedure $refundHappy()
+$refundStart()
+Provider --> Payment : REFUNDED, refundReference
+$refunded()
+!endprocedure
+!procedure $unpaid()
+Certificate -> Certificate : TX: CLOSING [списание / неизвестный Capture исключены]\nTX: CloseRequest → CLOSED / UNPAID + outbox
+Certificate -> Bus : RequestClosed(UNPAID)
+Certificate --> Client : Заявка закрыта без списания
+!endprocedure
+!procedure $manual($step)
+Certificate -> Certificate : TX: MANUAL_REVIEW, blockedStep=$step\nключ, факты, deadline, ответственный и журнал
+Certificate --> Client : Исход $step не разрешён; процесс не завершён
+Operator -> Certificate : GET состояния / журнал корреляции
+!endprocedure
+
+== Получение и принятие цены — до Saga ==
+Client -> Certificate : POST /certificate-quotes(productId)
+Certificate -> Certificate : TX: quote-A(owner, product, v1, 150000 RUB, validUntil)
+Certificate --> Client : 201: quoteId, priceVersion, amount/currency, quoteValidUntil
+Client -> Client : Показать 1500 рублей; подтвердить quote-A
+Client -> Certificate : POST /certificate-requests, create-A\ndomain, CSR, product, paymentMethodRef, quote-A, v1, 150000 RUB
+alt Повтор Idempotency-Key создания
+  Certificate -> Certificate : Читать сохранённый ответ до проверки срока/тарифа
+  alt Payload совпадает
+    Certificate --> Client : Сохранённый 202 с прежними requestId и acceptedPrice\nлибо сохранённый бизнес-отказ; без новой Saga
+  else Payload изменён
+    Certificate --> Client : 409 IDEMPOTENCY_CONFLICT
+  end
+else Новый ключ создания
+  Certificate -> Certificate : TX: блокировать текущий тариф, затем quote\nпроверить owner, product, сумму/валюту, принятие и срок
+  alt F07: срок quote истёк
+    Certificate -> Certificate : Сохранить отказ без заявки / Saga / intent
+    Certificate --> Client : 409 QUOTE_EXPIRED; получить новое предложение
+  else F07: тариф изменился раньше принятия (v2, 200000 RUB)
+    Certificate -> Certificate : Сохранить отказ без заявки / Saga / intent
+    Certificate --> Client : 409 PRICE_CHANGED; новое согласие обязательно
+    Client -> Certificate : POST /certificate-quotes(productId)
+    Certificate --> Client : quote-B, v2, 200000 RUB, новый срок
+    alt Заявитель согласен с 2000 рублей
+      Client -> Client : Явно подтвердить новую сумму
+      Client -> Certificate : POST /certificate-requests, НОВЫЙ create-B\nquote-B, v2, 200000 RUB
+      Certificate -> Certificate : Повторить все проверки атомарно\nпри успехе создать отдельную Saga по новой цене
+      Certificate --> Client : 202 acceptedPrice=200000 RUB либо новый отказ проверки
+    else Заявитель отказался
+      Client -> Client : Завершить оформление без заявки и списания
+    end
+  else Неверные product / принятые сумма, валюта или версия
+    Certificate --> Client : 409 QUOTE_MISMATCH; сохранить ответ, без Saga
+  else Quote уже принят другой заявкой
+    Certificate --> Client : 409 QUOTE_ALREADY_ACCEPTED; без второй Saga
+  else Quote чужой либо недоступен
+    Certificate --> Client : 404; без раскрытия содержимого и без Saga
+  else Quote-A действителен и совпадает с текущим тарифом
+    Certificate -> Certificate : TX: принять quote-A + заявка + CREATED + Saga\nacceptedPrice=150000 RUB + deadline + ответ ключа
+    Certificate --> Client : 202: requestId, sagaId, CREATED, acceptedPrice
+  end
+end
+
+== Продолжение только принятой заявки на 150000 RUB ==
+note over Certificate, CA
+  Ниже одна принятая заявка с quote-A, v1, 150000 RUB.
+  Отклонённые запросы создания сюда не переходят.
+  После общей проверки показаны альтернативные исполнения одной Saga.
 end note
-Client -> Certificate : POST .../validation-attempts\nновая бизнес-попытка val-A
+Client -> Certificate : POST .../challenge
+Certificate -> Validation : PUT /internal/challenges/{requestId}(domain, csrHash, version)
+Validation -> Validation : TX: сохранить / прочитать существующий challenge
+Validation --> Certificate : DNS TXT challenge и срок
+Certificate --> Client : Параметры TXT
+Client -> Client : Разместить DNS TXT; приватный ключ остаётся у заявителя
+Client -> Certificate : POST .../validation-attempts (новая val-A)
 Certificate -> Certificate : TX: VALIDATING + val-A + ValidateDomain в outbox
 Certificate -> Bus : ValidateDomain(val-A)
 Bus -> Validation : ValidateDomain(val-A)
-Validation -> Validation : Проверить DNS; TX: неизменяемый report + outbox
+Validation -> Validation : Проверить DNS; TX: положительный report + outbox
 Validation -> Bus : DomainValidated(val-A, checkedAt, validUntil, binding)
 Bus -> Certificate : DomainValidated(val-A)
-Certificate -> Certificate : TX: проверить попытку и binding; VALIDATED
+Certificate -> Certificate : TX: проверить текущую попытку и binding; VALIDATED
 
-alt F02: отчёт val-A истёк до Capture intent
-  Certificate -> Certificate : TX: REVALIDATION_REQUIRED
-  Client -> Certificate : Новая попытка val-B после изменения DNS
-  Certificate -> Certificate : TX: VALIDATING + ValidateDomain(val-B)
+alt Основной путь / F07: цена изменилась после принятия или во время Capture
+  Certificate -> Certificate : Новый тариф v2=200000 RUB; принятая заявка остаётся v1\nистечение quote-A также не меняет acceptedPrice
+  $captureStart()
+  opt F07: обновление тарифа во время внешнего Capture
+    Certificate -> Certificate : Тариф v3=250000 RUB; текущий Capture остаётся 150000 RUB
+  end
+  Provider --> Payment : CAPTURED, 150000 RUB, providerOperationId
+  $paid()
+  $issueStart()
+  CA --> Issuer : ISSUED, certificateRef
+  $issued()
+else F01: окончательный отказ УЦ после оплаты
+  $captureStart()
+  Provider --> Payment : CAPTURED, 150000 RUB
+  $paid()
+  $issueStart()
+  CA --> Issuer : REJECTED, final=true, reason
+  $rejected()
+  opt F07: тариф изменился перед возвратом
+    Certificate -> Certificate : Текущий тариф 200000 RUB\nRefund сохраняет 150000 RUB исходного Capture
+  end
+  $refundHappy()
+else F02: val-A истекла до Capture intent; новая проверка отрицательна
+  Certificate -> Certificate : TX: REVALIDATION_REQUIRED, Capture intent ещё нет
+  Client -> Certificate : POST .../validation-attempts (новая val-B)
+  Certificate -> Certificate : TX: VALIDATING + val-B + ValidateDomain в outbox
   Certificate -> Bus : ValidateDomain(val-B)
   Bus -> Validation : ValidateDomain(val-B)
   Validation -> Validation : Новое чтение DNS; TX: отрицательный report + outbox
   Validation -> Bus : DomainValidationFailed(val-B)
   Bus -> Certificate : DomainValidationFailed(val-B)
-  Certificate -> Certificate : TX: REVALIDATION_REQUIRED\nпоздний успех val-A не разрешает Capture
-  note over Certificate, Validation
-    До deadline допустима новая попытка val-C.
-    Повтор транспорта val-A возвращает старый report, а не новый DNS-факт.
-  end note
-  Certificate -> Certificate : Deadline без оплаты: CLOSING\nCloseRequest -> CLOSED / UNPAID
-  Certificate --> Client : Заявка закрыта без списания
-else Отчёт текущей попытки действителен
-  Certificate -> Certificate : TX: PAYMENT_PENDING + CapturePayment в outbox
-  Certificate -> Bus : CapturePayment(paymentId, amount, currency)\ncapture:{requestId}
-  Bus -> Payment : CapturePayment
-  Payment -> Payment : TX: inbox + CAPTURE intent с постоянным ключом
-  Payment -> Provider : Списать с capture key
-  Provider -> Provider : Списание выполнено
-  alt F03: ответ списания потерян
-    Provider -x Payment : Ответ не доставлен
-    Payment -> Payment : TX: UNKNOWN + outbox
-    Payment -> Bus : PaymentOutcomeUnknown
-    Bus -> Certificate : PaymentOutcomeUnknown
-    Certificate -> Certificate : TX: PAYMENT_RECONCILING
-    Payment -> Provider : Сверить тот же capture key / reference
-    Provider --> Payment : Подтверждённое CAPTURED
-  else Ответ получен
-    Provider --> Payment : CAPTURED, providerOperationId
+  Certificate -> Certificate : TX: REVALIDATION_REQUIRED
+  Bus -> Certificate : Поздний DomainValidated(val-A)
+  Certificate -> Certificate : Аудит / no-op: старая попытка, Capture не разрешён
+  Certificate -> Certificate : ProcessDeadline, новых успешных попыток нет
+  $unpaid()
+else F02: report истёк после PAID, до Issue intent
+  $captureStart()
+  Provider --> Payment : CAPTURED
+  $paid()
+  Certificate -> Certificate : ValidationExpired; Issue intent и CA order отсутствуют
+  $refundHappy()
+else PaymentDeclined: окончательно без списания
+  $captureStart()
+  Provider --> Payment : DECLINED, final=true, списания нет
+  Payment -> Payment : TX: DECLINED + PaymentDeclined в outbox
+  Payment -> Bus : PaymentDeclined
+  Bus -> Certificate : PaymentDeclined
+  $unpaid()
+else F03: ответ Capture потерян, исход неизвестен
+  $captureStart()
+  Provider -x Payment : Ответ потерян; деньги могли быть списаны
+  Payment -> Payment : TX: UNKNOWN + PaymentOutcomeUnknown в outbox
+  Payment -> Bus : PaymentOutcomeUnknown
+  Bus -> Certificate : PaymentOutcomeUnknown
+  Certificate -> Certificate : TX: PAYMENT_RECONCILING
+  loop Ограниченная сверка до известного исхода или T_reconcile
+    Payment -> Provider : Найти тот же capture key / reference; не новый Capture
+    Provider --> Payment : CAPTURED / окончательный DECLINED / UNKNOWN
   end
-  Payment -> Payment : TX: CAPTURED + PaymentCaptured в outbox
-  Payment -> Bus : PaymentCaptured\nновые eventId / aggregateVersion
-  Bus -> Certificate : PaymentCaptured(paymentId, amount, currency)
-  Certificate -> Certificate : TX: PAID
-  note over Certificate, Issuer
-    До Issue intent свежесть проверяется снова. Если срок истёк,
-    а заказа точно нет, применяется RefundPayment -> CloseRequest.
-    После Issue intent истечение отчёта требует результата Issuer.
-  end note
-  Certificate -> Certificate : TX: [fresh report] ISSUANCE_PENDING\nIssueCertificate в outbox
-  Certificate -> Bus : IssueCertificate(issuanceId, paymentId, CSR, report)\nissue:{requestId}
-  Bus -> Issuer : IssueCertificate
-  Issuer -> Issuer : TX: ISSUE intent\nпроверить binding и validUntil до первого вызова
-  Issuer -> CA : Выпустить по устойчивому client reference
-
-  alt F04: сертификат выпущен, ответ потерян
-    CA -> CA : Выпустить сертификат
-    CA -x Issuer : Ответ не доставлен
-    Issuer -> Issuer : TX: UNKNOWN + outbox
-    Issuer -> Bus : IssuanceOutcomeUnknown
-    Bus -> Certificate : IssuanceOutcomeUnknown
-    Certificate -> Certificate : TX: ISSUANCE_RECONCILING\nбез возврата и нового заказа
-    Issuer -> CA : Сверить тот же CA order / client reference
-    CA --> Issuer : ISSUED, certificateRef
-    Issuer -> Issuer : TX: ISSUED + outbox
-    Issuer -> Bus : CertificateIssued
-    Bus -> Certificate : CertificateIssued(issuanceId, certificateRef)
-    Certificate -> Certificate : TX: ISSUED
-    Certificate --> Client : Сертификат доступен
-  else F01: окончательный отказ без последующего выпуска
-    CA --> Issuer : REJECTED, final=true, reason
-    Issuer -> Issuer : TX: REJECTED + CertificateRejected в outbox
-    Issuer -> Bus : CertificateRejected
-    Bus -> Certificate : CertificateRejected(issuanceId, final=true)
-    Certificate -> Certificate : TX: REFUND_PENDING + RefundPayment в outbox
-    Certificate -> Bus : RefundPayment(originalPaymentId, amount, currency)\nrefund:{paymentId}:full
-    Bus -> Payment : RefundPayment
-    Payment -> Payment : TX: inbox + REFUND intent\nпроверить Capture и исходную сумму
-    Payment -> Provider : Полный возврат с прежним refund key
-    Provider -> Provider : Возврат выполнен
-    alt F05: ответ возврата / локальная фиксация потеряны
-      Provider -x Payment : Ответ не доставлен
-      Payment -> Payment : TX: UNKNOWN + outbox
-      Payment -> Bus : RefundOutcomeUnknown
-      Bus -> Certificate : RefundOutcomeUnknown
-      Certificate -> Certificate : TX: REFUND_RECONCILING\nещё не CLOSED
-      Payment -> Provider : Сверить тот же refund key / reference
-      Provider --> Payment : Подтверждённое REFUNDED
-    else Ответ получен
-      Provider --> Payment : REFUNDED, refundReference
+  alt Подтверждено CAPTURED
+    $paid()
+    alt Report ещё действителен
+      $issueStart()
+      CA --> Issuer : ISSUED
+      $issued()
+    else Report истёк; Issue intent ещё нет
+      $refundHappy()
     end
-    Payment -> Payment : TX: REFUNDED + PaymentRefunded в outbox
-    Payment -> Bus : PaymentRefunded(originalPaymentId, amount, currency)
-    Bus -> Certificate : PaymentRefunded
-    Certificate -> Certificate : TX: CLOSING с outcome=REFUNDED\nTX: CloseRequest -> CLOSED + RequestClosed
-    Certificate --> Client : Заявка закрыта, оплата возвращена
-  else Выпуск успешен без потери ответа
-    CA --> Issuer : ISSUED, certificateRef
-    Issuer -> Issuer : TX: ISSUED + CertificateIssued в outbox
-    Issuer -> Bus : CertificateIssued
-    Bus -> Certificate : CertificateIssued
-    Certificate -> Certificate : TX: ISSUED
-    Certificate --> Client : Сертификат доступен
+  else Подтверждён окончательный DECLINED без списания
+    Payment -> Payment : TX: DECLINED + outbox
+    Payment -> Bus : PaymentDeclined
+    Bus -> Certificate : PaymentDeclined
+    $unpaid()
+  else Исход Capture не установлен, безопасное окно исчерпано
+    $manual("CAPTURE")
+    Operator -> Payment : POST /internal/payment-operations/{id}/reconcile
+    Payment -> Provider : Сверить первоначальную операцию по тому же ключу
+    Provider --> Payment : Пока UNKNOWN
+    Payment -> Payment : Оставить сверку открытой; без нового списания
   end
+else F04: ответ выпуска потерян или заказ ещё выполняется
+  $captureStart()
+  Provider --> Payment : CAPTURED
+  $paid()
+  $issueStart()
+  CA -x Issuer : Ответ потерян; сертификат мог быть выпущен
+  Issuer -> Issuer : TX: UNKNOWN + IssuanceOutcomeUnknown в outbox
+  Issuer -> Bus : IssuanceOutcomeUnknown
+  Bus -> Certificate : IssuanceOutcomeUnknown
+  Certificate -> Certificate : TX: ISSUANCE_RECONCILING; без Refund
+  loop Сверять до исхода либо исчерпания безопасного окна
+    Issuer -> CA : Найти тот же CA order / client reference
+    CA --> Issuer : ISSUED / окончательный REJECTED / PROCESSING / UNKNOWN
+  end
+  alt Подтверждено ISSUED
+    $issued()
+  else Окончательный REJECTED, последующий выпуск исключён
+    $rejected()
+    $refundHappy()
+  else Исход Issue не установлен, безопасное окно исчерпано
+    $manual("ISSUE")
+    Operator -> Issuer : POST /internal/issuances/{id}/reconcile
+    Issuer -> CA : Сверить тот же заказ; не создавать новый
+    CA --> Issuer : Пока UNKNOWN
+    Issuer -> Issuer : Сохранить неразрешённый исход; Refund не разрешён
+  end
+else F05: возврат неизвестен или не выполнен
+  $captureStart()
+  Provider --> Payment : CAPTURED
+  $paid()
+  $issueStart()
+  CA --> Issuer : Окончательный REJECTED
+  $rejected()
+  $refundStart()
+  alt F05: деньги возвращены, результат не сохранился
+    Provider -> Provider : Полный возврат выполнен
+    Provider -x Payment : Ответ потерян / Payment упал до фиксации
+    Payment -> Payment : Рестарт: прочитать прежний REFUND intent и ключ\nTX: UNKNOWN + outbox
+    Payment -> Bus : RefundOutcomeUnknown
+    Bus -> Certificate : RefundOutcomeUnknown
+    Certificate -> Certificate : TX: REFUND_RECONCILING, не CLOSED
+    Payment -> Provider : Сверить тот же refund key / reference
+    Provider --> Payment : REFUNDED / UNKNOWN
+    alt F05: сверка подтвердила полный REFUNDED, 150000 RUB
+      $refunded()
+    else F05: исход Refund не установлен до конца безопасного окна
+      $manual("REFUND")
+      Operator -> Payment : POST /internal/payment-operations/{id}/reconcile
+      Payment -> Provider : Сверить первоначальный refund; не новый перевод
+      Provider --> Payment : Пока UNKNOWN
+      Payment -> Payment : Компенсация открыта, CLOSED запрещён
+    end
+  else RefundFailed: временный отказ, возврат ещё не выполнен
+    Provider --> Payment : Временная ошибка, без подтверждения возврата
+    Payment -> Payment : TX: retryable RefundFailed + outbox
+    Payment -> Bus : RefundFailed(retryable=true)
+    Bus -> Certificate : RefundFailed
+    Certificate -> Certificate : TX: REFUND_RECONCILING
+    loop Ограниченные backoff / сверка; повтор только при доказанной безопасности
+      Payment -> Provider : Reconcile / безопасный повтор того же refund key
+      Provider --> Payment : REFUNDED / временная ошибка / UNKNOWN
+    end
+    alt Подтверждён полный возврат
+      $refunded()
+    else Безопасное окно исчерпано, исход Refund не установлен
+      $manual("REFUND")
+      Operator -> Payment : POST /internal/payment-operations/{id}/reconcile
+      Payment -> Provider : Сверить тот же refund; ключ не менять
+      Provider --> Payment : Пока UNKNOWN
+      Payment -> Payment : Оставить компенсацию незавершённой
+    end
+  else RefundFailed: окончательный отказ возврата
+    Provider --> Payment : Отказ, безопасный автоматический повтор невозможен
+    Payment -> Payment : TX: RefundFailed(retryable=false) + outbox
+    Payment -> Bus : RefundFailed(retryable=false)
+    Bus -> Certificate : RefundFailed / NonRetryableRefundFailure
+    $manual("REFUND")
+    opt Исправлена причина и владелец доказал безопасный повтор
+      Operator -> Payment : Проверить исход и исправленную причину
+      Payment --> Operator : Подтверждения отсутствия Refund и безопасности прежнего ключа
+      Operator -> Certificate : RecoveryApproved с аудитом и подтверждениями
+      $refundHappy()
+    end
+  end
+else F02: report истёк при доставке IssueCertificate, внешний заказ ещё не создан
+  $captureStart()
+  Provider --> Payment : CAPTURED
+  $paid()
+  Certificate -> Certificate : TX: [fresh] ISSUANCE_PENDING + IssueCertificate в outbox
+  Certificate -> Bus : IssueCertificate(report, issue key)
+  Bus -> Issuer : IssueCertificate доставлен после validUntil
+  Issuer -> Issuer : TX: проверить intent и срок; первого вызова / заказа точно нет\nREJECTED, final=true; не обращаться к УЦ
+  Issuer -> Bus : CertificateRejected(reason=VALIDATION_EXPIRED, final=true)
+  Bus -> Certificate : CertificateRejected
+  $refundHappy()
+else F06: рестарт координатора и дубли сообщений
+  $captureStart()
+  Provider --> Payment : CAPTURED
+  $paid()
+  Certificate -> Certificate : TX: ISSUANCE_PENDING + IssueCertificate в outbox\nсохранены issue key, версия и таймер
+  ... Certificate упал после коммита до публикации ...
+  Certificate -> Certificate : Рестарт: читать сохранённые Saga / outbox / due-таймеры
+  Bus -> Certificate : Повтор прежнего PaymentCaptured(eventId)
+  Certificate -> Certificate : Inbox / guard стадии: no-op; Capture не запускать
+  Certificate -> Bus : Relay: IssueCertificate из прежнего outbox, issue:{requestId}
+  Bus -> Issuer : IssueCertificate
+  Issuer -> Issuer : TX: inbox + ISSUE intent; проверить binding и свежесть
+  Issuer -> CA : Первый внешний вызов с прежним issue key
+  Bus -> Issuer : Дубль IssueCertificate, тот же логический ключ
+  Issuer -> Issuer : Читать существующий intent; второй CA order не создавать
+  CA --> Issuer : ISSUED, certificateRef
+  $issued()
+  Bus -> Certificate : Повтор CertificateIssued / старый таймер прежней версии
+  Certificate -> Certificate : Inbox / expectedVersion: no-op, ISSUED не открывать
 end
-
-note over Certificate, CA
-  F06: рестарт восстанавливает сохранённую стадию, outbox и таймеры.
-  Дубли событий не создают повторных Capture / Issue / Refund.
-  Неустановленный внешний исход после безопасного окна -> MANUAL_REVIEW.
-  MANUAL_REVIEW не терминальный успех; CLOSED требует guard финансового outcome.
-  Подтверждённый PaymentDeclined без списания -> CLOSING -> CLOSED / UNPAID.
-end note
+legend bottom left
+  TX — локальная транзакция БД владельца. Внешний вызов выполняется вне неё.
+  Общие фрагменты развёрнуты в сообщения. Альтернативы начинаются с общей VALIDATED.
+  Refund разрешён только при подтверждённом Capture и исключённом выпуске.
+  MANUAL_REVIEW не терминален; сверка продолжается до подтверждённого результата.
+endlegend
 @enduml

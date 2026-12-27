@@ -14,9 +14,9 @@
 
 **Responsibility:** принять заявку, зафиксировать domain/CSR/product/price, предоставить состояние, координировать Saga и управлять её таймерами. Оркестратор — компонент Certificate. Он выдаёт команды участникам, но не изменяет их бизнес-данные и не обращается напрямую к платёжному провайдеру или УЦ.
 
-**Owned Data:** CertificateRequest, SagaInstance, SagaTransition, SagaTimer, сохранённый результат публичного Idempotency-Key, inbox/outbox. Хранилище — PostgreSQL `certificate_db`. Ссылки validationAttemptId, paymentId и issuanceId и копии подтверждённых результатов используются для принятия следующего решения; владельцы исходных фактов остаются прежними.
+**Owned Data:** ProductPrice, PriceQuote, CertificateRequest, SagaInstance, SagaTransition, SagaTimer, сохранённый результат публичного Idempotency-Key, inbox/outbox. Хранилище — PostgreSQL `certificate_db`. Ссылки validationAttemptId, paymentId и issuanceId и копии подтверждённых результатов используются для принятия следующего решения; владельцы исходных фактов остаются прежними.
 
-**API:** `POST /certificate-requests`, `GET /certificate-requests/{requestId}`, `POST /certificate-requests/{requestId}/challenge`, `GET /certificate-requests/{requestId}/challenge`, `POST /certificate-requests/{requestId}/validation-attempts`, `GET /certificate-requests/{requestId}/certificate`. Заявитель видит только свои заявки. Выдача готового сертификата возможна в ISSUED; pending/reconciling возвращаются как состояния процесса, а не как успешное завершение.
+**API:** `POST /certificate-quotes`, `POST /certificate-requests`, `GET /certificate-requests/{requestId}`, `POST /certificate-requests/{requestId}/challenge`, `GET /certificate-requests/{requestId}/challenge`, `POST /certificate-requests/{requestId}/validation-attempts`, `GET /certificate-requests/{requestId}/certificate`. Заявитель видит только свои заявки. Выдача готового сертификата возможна в ISSUED; pending/reconciling возвращаются как состояния процесса, а не как успешное завершение.
 
 **Dependencies:** собственная БД, брокер команд/результатов; внутренний API Validation для подготовки и чтения challenge. Создание challenge не списывает деньги; его технический сбой оставляет заявку в CREATED и допускает безопасный повтор. Ключ доступа к платёжному провайдеру и учётная запись УЦ у Certificate отсутствуют.
 
@@ -80,7 +80,9 @@ ISSUED, REJECTED и UNKNOWN различаются. Возврат денег с
 
 | БД / таблица | Основные поля | Ключи и ограничения |
 |---|---|---|
-| certificate_db.requests | request_id, owner_id, domain, csr_hash, csr_ref, product_id, amount, currency, payment_method_ref, status, outcome | PK request_id; индекс (owner_id, created_at); параметры заморожены до списания |
+| certificate_db.product_prices | product_id, price_version, amount, currency | PK product_id; версия монотонно растёт при каждом изменении; блокировка этой строки сериализует изменение тарифа и принятие quote |
+| certificate_db.price_quotes | quote_id, owner_id, product_id, price_version, amount, currency, valid_until, accepted_request_id, accepted_at | PK quote_id; snapshot неизменяем; UNIQUE accepted_request_id; одно предложение принимается не более чем одной заявкой |
+| certificate_db.requests | request_id, owner_id, domain, csr_hash, csr_ref, product_id, quote_id, price_version, amount, currency, payment_method_ref, status, outcome | PK request_id; индекс (owner_id, created_at); параметры неизменны с создания заявки |
 | certificate_db.sagas | saga_id, request_id, state, version, current_step, validation_attempt_id, payment_id, issuance_id, deadline_at | PK saga_id; UNIQUE request_id; optimistic locking version; ссылки на чужие данные без межсервисных FK |
 | certificate_db.saga_transitions | saga_id, transition_no, from_state, to_state, source_event_id, reason, occurred_at | PK (saga_id, transition_no); журнал не переписывается |
 | certificate_db.saga_timers | saga_id, timer_type, expected_version, due_at, status | UNIQUE (saga_id, timer_type, expected_version); индекс (status, due_at) |
@@ -100,8 +102,9 @@ UNIQUE request_id у Payment/Issuer относится к одному проц�
 
 | Метод и маршрут | Вход / результат | Условия и повтор |
 |---|---|---|
-| POST /certificate-requests | domain, CSR, productId, paymentMethodRef; 202 с requestId, sagaId, CREATED | Idempotency-Key обязателен; тариф и валюта фиксируются сервером, повтор возвращает сохранённый ответ; 409 при другом payload |
-| GET /certificate-requests/{requestId} | status, outcome, currentStep, nextAction, references | Проверка ownerId; возвращается локально сохранённая стадия, в том числе RECONCILING |
+| POST /certificate-quotes | productId; 201 с quoteId, productId, priceVersion, amount, currency, quoteValidUntil | Авторизованный ownerId; сервер сохраняет неизменяемое предложение текущего тарифа, не создавая заявку/Saga. Новый вызов может выдать другое предложение |
+| POST /certificate-requests | domain, CSR, productId, paymentMethodRef, quoteId и явно принятые priceVersion/amount/currency; 202 с requestId, sagaId, CREATED, acceptedPrice | Idempotency-Key обязателен; повтор сначала читает сохранённый ответ. Новый запрос атомарно принимает актуальный quote; 409 PRICE_CHANGED / QUOTE_EXPIRED без Saga; другой payload с тем же ключом — 409 IDEMPOTENCY_CONFLICT |
+| GET /certificate-requests/{requestId} | status, outcome, currentStep, nextAction, references, acceptedPrice | Проверка ownerId; возвращается локально сохранённая стадия, в том числе RECONCILING |
 | POST /certificate-requests/{requestId}/challenge | 200 с challengeVersion, TXT-параметрами и сроком | Только до начала оплаты; Certificate вызывает идемпотентный PUT Validation; при техническом сбое 503 и безопасный повтор |
 | GET /certificate-requests/{requestId}/challenge | Параметры уже подготовленного challenge | Чтение через API владельца Validation; отсутствие challenge — 404, без скрытого создания при GET |
 | POST /certificate-requests/{requestId}/validation-attempts | expectedChallengeVersion; 202 с validationAttemptId | Только CREATED/REVALIDATION_REQUIRED до deadline; Idempotency-Key фиксирует одну попытку, новый ключ создаёт новую бизнес-попытку |
@@ -115,6 +118,22 @@ UNIQUE request_id у Payment/Issuer относится к одному проц�
 | POST /integrations/payment/webhooks; POST /integrations/ca/webhooks | Подтверждение приёма проверяемого внешнего события | Проверка подлинности, дедупликация externalEventId; дальнейшая фиксация владельцем операции |
 
 Служебные GET операций и сертификата у Issuer обслуживают диагностику/доставку результата, указанные в описаниях сервисов. Публичный клиент не отправляет CapturePayment, IssueCertificate или RefundPayment самостоятельно. Внутренние API и топики защищены сервисной аутентификацией и разграничением прав; счёт и CSR других заявителей недоступны.
+
+### 6.2.1. Согласование и фиксация цены
+
+Certificate владеет тарифами и предложениями; отдельный сервис цены не требуется. `POST /certificate-quotes` читает согласованный snapshot одной версии тарифа и сохраняет quote, привязанный к ownerId и productId. В ответе сумма указана целым числом минимальных денежных единиц. Клиент показывает сумму, валюту и срок действия и передаёт явное согласие через поля создания заявки. Переданное клиентом число не становится источником цены: оно должно совпасть с сохранённым предложением.
+
+Создание заявки выполняется в следующем порядке:
+
+1. Certificate сериализует обработку `(ownerId, route, Idempotency-Key)` и сравнивает payloadHash. Если ответ уже сохранён, возвращает его **до проверки текущего тарифа и срока quote**; изменённый payload даёт IDEMPOTENCY_CONFLICT. Это относится и к сохранённому бизнес-отказу. Откатившаяся техническая транзакция без ответа допускает повтор с тем же ключом.
+2. Для нового ключа одной SQL-транзакцией блокируются строка текущего тарифа, затем quote; обновление тарифа использует ту же блокировку строки. Проверяются владелец, продукт, отсутствие прежнего принятия, совпадение подтверждённых версии/суммы/валюты и срок `quoteValidUntil` по серверному времени на момент принятия. Чужое или недоступное предложение даёт 404 без раскрытия содержимого; неверный продукт/подтверждённая версия/сумма/валюта дают 409 QUOTE_MISMATCH, уже принятый quote под другим ключом — 409 QUOTE_ALREADY_ACCEPTED.
+3. Если предложение истекло, сохраняется ответ 409 QUOTE_EXPIRED; если ещё действует, но текущая priceVersion другая — 409 PRICE_CHANGED. При одновременных причинах приоритет у QUOTE_EXPIRED. При этих отказах **заявка, Saga, Capture и Issue intents не создаются**. Возвращаются код и необходимость получить новое предложение; автоматического согласия на новую сумму нет.
+4. Если проверки успешны, в той же транзакции фиксируются принятие quote, неизменяемые параметры заявки, CREATED, Saga, deadline и ответ 202. `acceptedPrice` содержит quoteId, priceVersion, amount, currency и acceptedAt. Гонка с тарифом имеет один порядок: тариф изменился первым — отказ; принятие произошло первым — заявка сохраняет старую цену. Даже возврат тарифа к прежнему числу создаёт новую версию.
+5. После отказа клиент получает новый quote, показывает его и только после нового согласия создаёт заявку с **новым Idempotency-Key**. Повтор успешного старого ключа возвращает прежний requestId и acceptedPrice, даже если quote уже истёк или тариф изменился. Один quote нельзя повторно принять в другую заявку.
+
+Цена фиксируется **с создания заявки**, включая ожидание DNS и оплаты. Истечение принятого quote и изменение тарифа после этой точки не меняют активную Saga и не являются поводом для возврата. Срок жизни процесса ограничен `T_saga`, а не оставшимся сроком предложения. Изменение domain/CSR/product/price требует новой заявки; принятый snapshot не редактируется. Payment получает amount/currency из заявки, не перечитывает текущий тариф; полный Refund использует сумму/валюту исходного Capture. Проверка свежести ValidationReport остаётся отдельным guard и не заменяется проверкой quote.
+
+Пример: quote содержит 150000 RUB (1500 рублей), новая версия тарифа — 200000 RUB (2000 рублей). До принятия старое предложение отклоняется. После принятия списывается 150000, даже если тариф обновился во время обращения к провайдеру; при окончательном отказе выпуска возвращается также 150000. Подробный разбор — [F07](failure-scenarios.md#8-f07--цена-изменилась-при-покупке).
 
 ### 6.3. Команды и результаты
 
@@ -165,11 +184,11 @@ UNIQUE request_id у Payment/Issuer относится к одному проц�
 
 ### 7.1. Основной путь и инварианты
 
-Certificate сохраняет заявку и Saga в CREATED. Заявитель получает challenge, размещает TXT и запускает попытку. Успешная последовательность: ValidateDomain → DomainValidated → CapturePayment → PaymentCaptured → IssueCertificate → CertificateIssued → ISSUED. Создание заявки и каждый переход фиксируются до ответа/публикации следующей команды.
+После атомарного принятия quote Certificate сохраняет заявку и Saga в CREATED. Заявитель получает challenge, размещает TXT и запускает попытку. Успешная последовательность: ValidateDomain → DomainValidated → CapturePayment → PaymentCaptured → IssueCertificate → CertificateIssued → ISSUED. Создание заявки и каждый переход фиксируются до ответа/публикации следующей команды.
 
 | ID | Инвариант |
 |---|---|
-| I01 | domain, csrHash, product, amount/currency неизменны после начала финансовых эффектов; чужой результат не подставляется в заявку |
+| I01 | domain, csrHash, product, amount/currency неизменны с создания заявки; чужой результат не подставляется в заявку |
 | I02 | CapturePayment выдаётся после действующего положительного отчёта текущей validationAttemptId |
 | I03 | Первый внешний заказ УЦ требует подтверждённой оплаты и действующего отчёта, связанного с теми же requestId/domain/CSR |
 | I04 | На заявку не более одного логического успешного списания, одного логического выпуска и одного полного возврата; транспорт может доставлять сообщения многократно |
@@ -178,6 +197,7 @@ Certificate сохраняет заявку и Saga в CREATED. Заявител
 | I07 | Неизвестный исход не трактуется как отказ или отсутствие эффекта; он остаётся на сверке либо ручной обработке |
 | I08 | Результат применяется только к ожидаемой команде/попытке; дубли и устаревшие сообщения не открывают завершённую заявку |
 | I09 | Новая DNS-проверка имеет новую попытку и может отличаться от предыдущей; сохранённый отчёт не переписывается повтором команды |
+| I10 | Заявка создаётся только при явном принятии действующего quote текущей версии; отказ проверки цены не создаёт Saga или финансовых intent. После принятия Capture и полный Refund сохраняют исходную сумму/валюту |
 
 ### 7.2. Таблица переходов
 
@@ -320,7 +340,7 @@ payloadHash и ключ фиксируются до эффекта. Изменё
 
 ### 10.4. Retry, неизвестные исходы и ручная обработка
 
-Параметры `T_wait`, `T_validation`, `T_saga`, `T_reconcile`, `T_idempotency` и `N_retry` именованы, но не выданы за подтверждённые численные SLO. Повторы имеют backoff/jitter, ограничение частоты и deadline. Ожидаемые бизнес-отказы не ретраятся как сетевые ошибки. Возвращать оплату при истечении `T_wait` выпуска запрещено.
+Параметры `T_quote`, `T_wait`, `T_validation`, `T_saga`, `T_reconcile`, `T_idempotency` и `N_retry` именованы, но не выданы за подтверждённые численные SLO. Повторы имеют backoff/jitter, ограничение частоты и deadline. Ожидаемые бизнес-отказы не ретраятся как сетевые ошибки. Возвращать оплату при истечении `T_wait` выпуска запрещено.
 
 После исчерпания безопасных автоматических попыток сохраняются blockedStep, первоначальный ключ, подтверждённые и неизвестные факты, время последней сверки, ссылки на внешние операции, причина и ответственный. DLQ хранит технические сообщения для диагностики и управляемой повторной доставки; попадание в DLQ не завершает Saga. При ручном replay ключи не меняются.
 
